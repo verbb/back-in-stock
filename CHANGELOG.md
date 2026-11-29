@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Fixed a high-severity database query vulnerability.
+
 ## 3.0.11 - 2026-11-05
 
 ### Added
