@@ -3,7 +3,7 @@
 ## 3.0.12 - 2026-11-30
 
 ### Fixed
-- Fixed a high-severity database query vulnerability.
+- Fixed a high-severity database query vulnerability. ([GHSA-26jq-4pv4-7qgg](https://github.com/verbb/back-in-stock/security/advisories/GHSA-26jq-4pv4-7qgg))
 
 ## 3.0.11 - 2026-11-05
 
