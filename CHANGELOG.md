@@ -78,7 +78,7 @@
 ### Fixed
 - Fixed notification email subjects and template paths failing when accessing Craft Commerce variant properties. ([#42](https://github.com/verbb/back-in-stock/issues/42))
 - Ensure settings can only be saved by authorized administrators.
-- Fixed a high-severity database query vulnerability.
+- Fixed a high-severity database query vulnerability. ([GHSA-26jq-4pv4-7qgg](https://github.com/verbb/back-in-stock/security/advisories/GHSA-26jq-4pv4-7qgg))
 
 ## 4.1.7 - 2026-09-23
 
