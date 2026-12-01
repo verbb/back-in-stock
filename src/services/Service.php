@@ -19,6 +19,7 @@ use craft\errors\InvalidFieldException;
 use craft\helpers\App;
 use craft\helpers\ElementHelper;
 use craft\helpers\Json;
+use craft\helpers\Template;
 use craft\helpers\UrlHelper;
 use craft\mail\Message;
 
@@ -297,6 +298,14 @@ class Service extends Component
                     Craft::$app->language = $originalLanguage;
                 }
             } else {
+                // Links go to the System Message as markup, as Craft passes its own. From Twig 3.31.1 (Craft 5.12.4)
+                // Craft escapes the HTML body, and Markdown would then encode their `&` again and break them.
+                foreach (['cancelUrl', 'verifyUrl'] as $key) {
+                    if (is_string($variables[$key] ?? null)) {
+                        $variables[$key] = Template::raw($variables[$key]);
+                    }
+                }
+
                 $message = Craft::$app->getMailer()->composeFromKey($messageKey, $variables);
             }
 

@@ -444,6 +444,35 @@ it('reports template errors as a retryable failure', function() {
         ->and($result['code'])->toBe('render-failed');
 });
 
+it('passes lifecycle links to the System Message as markup, so their query survives Markdown', function() {
+    // The cancel link carries `uid` and `cancellationToken`. From Twig 3.31.1 (Craft 5.12.4) Craft escapes the HTML
+    // body, and a plain string's `&` was then encoded again inside the Markdown link, which broke it.
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    $variant = $this->createVariant();
+    $subscription = $this->createSubscription($variant, 'links@example.test');
+    $service = BackInStock::$plugin->getService();
+    $sent = [];
+    $handler = function(verbb\backinstock\events\SubscriptionMessageEvent $event) use (&$sent): void {
+        $sent[] = $event->message;
+    };
+    $service->on(verbb\backinstock\services\Service::EVENT_BEFORE_SEND_SUBSCRIPTION_MESSAGE, $handler);
+
+    try {
+        withMailResult(true, fn() => $service->sendSubscriptionMessage($subscription, 'back_in_stock_available'));
+    } finally {
+        $service->off(verbb\backinstock\services\Service::EVENT_BEFORE_SEND_SUBSCRIPTION_MESSAGE, $handler);
+    }
+
+    expect($sent)->toHaveCount(1)
+        ->and($sent[0]->variables['cancelUrl'])->toBeInstanceOf(Twig\Markup::class)
+        ->and((string)$sent[0]->variables['cancelUrl'])->toContain('&cancellationToken=');
+
+    $html = (string)$sent[0]->getSymfonyEmail()->getHtmlBody();
+    expect($html)->toContain('&amp;cancellationToken=')->not->toContain('&amp;amp;');
+});
+
 it('renders the cancellation prompt with a form and results without one', function() {
     $view = Craft::$app->getView();
     $variables = ['language' => 'en', 'message' => 'Stop <now>?', 'homeUrl' => 'https://example.test/', 'siteName' => 'Example'];
