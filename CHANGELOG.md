@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.2.3 - 2026-12-02
 
 ### Fixed
 - Fixed the confirm and cancel links in notification emails not working on Craft 5.12.4 and later.
