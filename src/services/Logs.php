@@ -65,6 +65,7 @@ class Logs extends Component
 
         if ($runValidation && !$log->validate()) {
             Craft::info('Log not saved due to validation error.', __METHOD__);
+
             return false;
         }
 
@@ -81,6 +82,7 @@ class Logs extends Component
 
         if (!$store) {
             $log->addError('siteId', Craft::t('craft-commerce-back-in-stock', 'Unable to find a Commerce store for this site.'));
+
             return false;
         }
 
@@ -99,6 +101,7 @@ class Logs extends Component
 
             if (!$event->isValid) {
                 $log->addError('email', Craft::t('craft-commerce-back-in-stock', 'The notification request could not be created.'));
+
                 return false;
             }
 
@@ -118,6 +121,7 @@ class Logs extends Component
         } catch (IntegrityException $e) {
             if ($isNewLog && $this->_isDuplicateKeyException($e) && LogRecord::find()->where(['activeKey' => $logRecord->activeKey])->exists()) {
                 $log->markAsDuplicate();
+
                 return false;
             }
 
@@ -163,6 +167,7 @@ class Logs extends Component
 
     private function _createLogQuery(): Query
     {
+        // Only the columns the legacy Log model declares, as each selected column is assigned to it.
         return (new Query())
             ->select([
                 'id',
@@ -173,15 +178,6 @@ class Logs extends Component
                 'options',
                 'isNotified',
                 'pendingKey',
-                'recipientKey',
-                'userId',
-                'storeId',
-                'state',
-                'activeKey',
-                'verifiedAt',
-                'notifiedAt',
-                'cancelledAt',
-                'expiredAt',
                 'dateCreated',
                 'dateUpdated',
                 'uid',

@@ -27,6 +27,7 @@
 - Fixed the cancellation page for an already-notified or expired request saying no more notifications would be sent, when the customer had subscribed to the same product again.
 - Fixed email template settings that use an alias such as `@templates` failing to find the template.
 - Fixed the deprecated `Service::sendMail()` and `SendEmailNotification` job throwing an error when the Notification Email Template setting is empty. They now fall back to the bundled template, as in 4.1.
+- Fixed an error when calling the deprecated `Logs::getAllLogs()` method.
 
 ## 4.2.3 - 2026-12-02
 
