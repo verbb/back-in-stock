@@ -22,6 +22,7 @@ use craft\commerce\enums\InventoryTransactionType;
 use craft\commerce\models\inventory\InventoryCommittedMovement;
 use craft\commerce\Plugin as Commerce;
 use craft\db\Query;
+use craft\db\Table;
 use craft\events\DefineUrlEvent;
 use craft\helpers\Db;
 use craft\helpers\FileHelper;
@@ -352,6 +353,40 @@ it('queues inventory evaluations for the sites people are waiting on, not the cu
     $jobs = collectEvaluationJobs(fn() => Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 3));
 
     expect(array_map(fn(EvaluateAvailability $job) => $job->siteId, $jobs))->toBe([(int)$variant->siteId]);
+});
+
+it('evaluates every site people are waiting on when the deprecated findInterestedEmails() is called', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    $variant = $this->createVariant();
+    $primarySite = Craft::$app->getSites()->getPrimarySite();
+
+    // A bare site row satisfies the subscription's foreign key and rolls back with the test.
+    Db::insert(Table::SITES, [
+        'groupId' => $primarySite->groupId,
+        'primary' => false,
+        'enabled' => true,
+        'handle' => 'legacyAdapter' . StringHelper::randomString(6),
+        'name' => 'Legacy adapter site',
+        'language' => 'fr',
+        'hasUrls' => false,
+        'sortOrder' => 99,
+        'uid' => StringHelper::UUID(),
+    ]);
+    $otherSiteId = (int)Craft::$app->getDb()->getLastInsertID(Table::SITES);
+
+    $this->createSubscription($variant, 'first-site@example.test');
+    $otherSubscription = $this->createSubscription($variant, 'other-site@example.test');
+    $otherSubscription->siteId = $otherSiteId;
+    $otherSubscription->save(false);
+
+    $jobs = collectEvaluationJobs(fn() => BackInStock::$plugin->getService()->findInterestedEmails((int)$variant->id));
+    $siteIds = array_map(fn(EvaluateAvailability $job) => $job->siteId, $jobs);
+    sort($siteIds);
+
+    expect(array_unique(array_map(fn(EvaluateAvailability $job) => $job->variantId, $jobs)))->toBe([$variant->id])
+        ->and($siteIds)->toBe([(int)$variant->siteId, $otherSiteId]);
 });
 
 it('keeps a run’s counts and stock-matched limit when purgeRequests is on', function() {

@@ -254,22 +254,14 @@ class Service extends Component
     }
 
     /**
+     * Callers in 4.1 used this after a stock change to notify everyone waiting on the variant, so it checks every site
+     * and store with waiting subscribers, the same as a Commerce inventory event.
+     *
      * @deprecated in 4.2.0. Use [[queueVariantEvaluation()]] instead.
      */
     public function findInterestedEmails(int $variantId): void
     {
-        $subscription = Subscription::find()
-            ->where(['variantId' => $variantId, 'state' => \verbb\backinstock\models\Subscription::STATE_ACTIVE])
-            ->orderBy(['id' => SORT_ASC])
-            ->one();
-
-        if ($subscription) {
-            $variant = $this->getLiveVariant($variantId, $subscription->siteId);
-
-            if ($variant) {
-                $this->queueVariantEvaluation($variant);
-            }
-        }
+        $this->_queueDemandEvaluations($variantId);
     }
 
     public function sendSubscriptionMessage(Subscription $subscription, string $messageKey, ?string $templatePath = null, ?string $subject = null, array $variables = []): array
