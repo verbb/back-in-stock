@@ -1068,9 +1068,16 @@ class DashboardController extends Controller
         $entries = [];
 
         foreach ($subscriptions as $subscription) {
+            // The creation event describes how the request started, which its current state stops showing once a
+            // confirmation request is verified, expires or is cancelled. Only requests made while verification was
+            // required can be pending, have a verified time or hold the verification window reserved when they're made.
+            $requestedConfirmation = $subscription->state === SubscriptionModel::STATE_PENDING_VERIFICATION
+                || $subscription->verifiedAt
+                || $subscription->verificationExpiresAt;
+
             $subscriptionEvents = [[
-                'title' => $subscription->state === SubscriptionModel::STATE_PENDING_VERIFICATION ? 'Confirmation requested' : 'Customer subscribed',
-                'state' => $subscription->state === SubscriptionModel::STATE_PENDING_VERIFICATION ? SubscriptionModel::STATE_PENDING_VERIFICATION : SubscriptionModel::STATE_ACTIVE,
+                'title' => $requestedConfirmation ? 'Confirmation requested' : 'Customer subscribed',
+                'state' => $requestedConfirmation ? SubscriptionModel::STATE_PENDING_VERIFICATION : SubscriptionModel::STATE_ACTIVE,
                 'occurredAt' => $subscription->dateCreated,
             ]];
 
