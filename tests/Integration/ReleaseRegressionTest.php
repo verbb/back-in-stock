@@ -199,6 +199,68 @@ it('builds lifecycle links from the subscriber’s site', function() {
     ], null, $subscription->siteId));
 });
 
+it('builds headless lifecycle links from the control panel URL when a console worker sends them', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = true;
+    $settings->sendConfirmation = false;
+    $variant = $this->createVariant();
+    $subscription = $this->createSubscription($variant, 'headless-links@example.test');
+    $subscriptions = BackInStock::$plugin->getSubscriptions();
+    $token = $subscriptions->prepareVerification($subscription);
+    $generalConfig = Craft::$app->getConfig()->getGeneral();
+    $site = Craft::$app->getSites()->getPrimarySite();
+    $request = Craft::$app->getRequest();
+    $original = [$generalConfig->headlessMode, $generalConfig->baseCpUrl, $generalConfig->omitScriptNameInUrls, $site->getBaseUrl(false), Craft::getAlias('@web', false), $request->isWebAliasSetDynamically];
+    $actionPath = "$generalConfig->cpTrigger/$generalConfig->actionTrigger/craft-commerce-back-in-stock/base";
+
+    // The tests run in a console request, like a queue worker, with the site's base URL on the storefront.
+    $generalConfig->headlessMode = true;
+    $generalConfig->omitScriptNameInUrls = true;
+    $site->setBaseUrl('https://shop.example.test/');
+
+    try {
+        $generalConfig->baseCpUrl = 'https://cms.example.test/';
+        $verifyUrl = $subscriptions->getVerificationUrl($subscription, $token);
+        $cancelUrl = $subscriptions->getCancellationUrl($subscription);
+        parse_str((string)parse_url($verifyUrl, PHP_URL_QUERY), $verification);
+        parse_str((string)parse_url($cancelUrl, PHP_URL_QUERY), $cancellation);
+
+        expect(parse_url($verifyUrl, PHP_URL_HOST))->toBe('cms.example.test')
+            ->and(parse_url($verifyUrl, PHP_URL_PATH))->toBe("/$actionPath/verify")
+            ->and($verification)->toBe(['id' => (string)$subscription->id, 'verificationToken' => $token])
+            ->and(parse_url($cancelUrl, PHP_URL_HOST))->toBe('cms.example.test')
+            ->and(parse_url($cancelUrl, PHP_URL_PATH))->toBe("/$actionPath/cancel")
+            ->and($subscriptions->validateCancellationToken($subscription, $cancellation['cancellationToken']))->toBeTrue();
+
+        // Without a control panel URL Craft has no other host to use, so links stay as Craft's own action URLs.
+        $generalConfig->baseCpUrl = null;
+
+        expect($subscriptions->getVerificationUrl($subscription, $token))->toBe(UrlHelper::actionUrl('craft-commerce-back-in-stock/base/verify', [
+            'id' => $subscription->id,
+            'verificationToken' => $token,
+        ]));
+
+        // Without omitScriptNameInUrls, cpUrl() from console resolves against the site host, while actionUrl() uses an
+        // explicitly set @web, which on a headless install is the Craft host, so those links must stay as they were.
+        $generalConfig->baseCpUrl = 'https://cms.example.test/';
+        $generalConfig->omitScriptNameInUrls = false;
+        Craft::setAlias('@web', 'https://cms.example.test');
+        $request->isWebAliasSetDynamically = false;
+        $verifyUrl = $subscriptions->getVerificationUrl($subscription, $token);
+
+        expect(parse_url($verifyUrl, PHP_URL_HOST))->toBe('cms.example.test')
+            ->and($verifyUrl)->toBe(UrlHelper::actionUrl('craft-commerce-back-in-stock/base/verify', [
+                'id' => $subscription->id,
+                'verificationToken' => $token,
+            ]));
+    } finally {
+        [$generalConfig->headlessMode, $generalConfig->baseCpUrl, $generalConfig->omitScriptNameInUrls] = $original;
+        $site->setBaseUrl($original[3]);
+        Craft::setAlias('@web', $original[4] === false ? null : $original[4]);
+        $request->isWebAliasSetDynamically = $original[5];
+    }
+});
+
 it('ignores drafts when syncing stock state', function() {
     $settings = BackInStock::$plugin->getSettings();
     $settings->requireVerification = false;

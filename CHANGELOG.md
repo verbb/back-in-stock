@@ -6,6 +6,7 @@
 - Fixed notification requests failing when a template passes an empty `options` hash through `json_encode`.
 - Fixed the “Cancel subscription” and “Erase subscriber data” actions on a variant’s Subscriptions tab not opening their confirmation dialog.
 - Fixed updating from 4.1 failing when a request belonged to a site that had been deleted.
+- Fixed the confirm and cancel links in emails sent by a console queue worker pointing to the front end on headless sites that set `baseCpUrl` and `omitScriptNameInUrls`.
 
 ## 4.2.3 - 2026-12-02
 

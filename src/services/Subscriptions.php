@@ -317,6 +317,13 @@ class Subscriptions extends Component
 
         // A headless site's base URL points at its front end, so only Craft's own action URL reaches this controller.
         if ($generalConfig->headlessMode) {
+            // A console queue worker has no request host, so actionUrl() would fall back to the site's base URL, which
+            // is the front end. Like Craft's own headless user emails, use the control panel URL when one is set. Only
+            // without the script name, as from console cpUrl() otherwise resolves `/index.php` against the site host.
+            if ($generalConfig->baseCpUrl && $generalConfig->omitScriptNameInUrls && Craft::$app->getRequest()->getIsConsoleRequest()) {
+                return UrlHelper::cpUrl($generalConfig->actionTrigger . '/' . $path, $params, UrlHelper::getSchemeForTokenizedUrl(true));
+            }
+
             return UrlHelper::actionUrl($path, $params);
         }
 
