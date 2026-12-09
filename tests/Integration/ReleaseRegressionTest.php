@@ -3,6 +3,8 @@
 use verbb\backinstock\BackInStock;
 use verbb\backinstock\controllers\BaseController;
 use verbb\backinstock\controllers\DashboardController;
+use verbb\backinstock\migrations\m261001_000000_add_site_id;
+use verbb\backinstock\migrations\m261003_000000_subscription_controls;
 use verbb\backinstock\migrations\m261005_000000_subscription_lifecycle;
 use verbb\backinstock\migrations\m261005_010000_canonical_active_identity;
 use verbb\backinstock\models\DeliveryAttempt as DeliveryAttemptModel;
@@ -914,6 +916,98 @@ it('upgrades 4.1 subscription rows that belong to a deleted site', function() {
 
         $projectConfig->remove($emailTemplatePath);
         $projectConfig->remove($confirmationTemplatePath);
+    }
+});
+
+it('keeps the legacy notification date when upgrading directly from 4.1.8 or earlier', function() {
+    // A prefixed connection keeps this DDL away from the suite's installed schema and rollback transaction.
+    $db = clone Craft::$app->getDb();
+    $db->tablePrefix = 'bisold_';
+    $primarySiteId = (int)Craft::$app->getSites()->getPrimarySite()->id;
+    $projectConfig = Craft::$app->getProjectConfig();
+    $configPaths = [
+        'plugins.craft-commerce-back-in-stock.settings.notificationPolicy',
+        'plugins.craft-commerce-back-in-stock.settings.emailTemplate',
+        'plugins.craft-commerce-back-in-stock.settings.confirmationEmailTemplate',
+    ];
+    $originalConfig = array_combine($configPaths, array_map(fn(string $path) => $projectConfig->get($path), $configPaths));
+    $tables = ['backinstock_delivery_attempts', 'backinstock_runs', 'backinstock_records', 'commerce_site_stores', 'commerce_variants', 'commerce_stores', 'users', 'sites'];
+
+    $dropTables = function() use ($db, $tables): void {
+        foreach ($tables as $table) {
+            if ($db->tableExists("{{%$table}}")) {
+                $db->createCommand()->dropTable("{{%$table}}")->execute();
+            }
+        }
+    };
+    $dropTables();
+
+    try {
+        foreach (['users', 'commerce_stores', 'commerce_variants', 'sites'] as $table) {
+            $db->createCommand()->createTable("{{%$table}}", ['id' => 'pk'])->execute();
+        }
+
+        $db->createCommand()->createTable('{{%commerce_site_stores}}', ['siteId' => 'integer', 'storeId' => 'integer'])->execute();
+
+        // The 4.1.8 shape has no siteId or pendingKey, so the 4.1.9 and 4.1.10 migrations run in the same update.
+        $db->createCommand()->createTable('{{%backinstock_records}}', [
+            'id' => 'pk',
+            'email' => "string(255) NOT NULL DEFAULT ''",
+            'variantId' => 'integer NOT NULL',
+            'locale' => 'string(255)',
+            'options' => 'text',
+            'isNotified' => 'boolean DEFAULT 0',
+            'dateCreated' => 'datetime NOT NULL',
+            'dateUpdated' => 'datetime NOT NULL',
+            'uid' => 'char(36)',
+        ])->execute();
+        $db->createCommand()->insert('{{%sites}}', ['id' => $primarySiteId])->execute();
+        $db->createCommand()->insert('{{%commerce_stores}}', ['id' => 7])->execute();
+        $db->createCommand()->insert('{{%commerce_site_stores}}', ['siteId' => $primarySiteId, 'storeId' => 7])->execute();
+
+        // 4.1 saved the record when it sent the notification, so dateUpdated is the send date.
+        $rows = [
+            ['done@example.test', true, '2023-12-15 09:00:00', '2024-01-01 00:00:00'],
+            ['waiting@example.test', false, '2024-02-01 00:00:00', '2024-02-01 00:00:00'],
+        ];
+
+        foreach ($rows as [$email, $isNotified, $dateCreated, $dateUpdated]) {
+            $db->createCommand()->insert('{{%backinstock_records}}', [
+                'email' => $email,
+                'variantId' => 11,
+                'locale' => 'en-US',
+                'options' => '[]',
+                'isNotified' => $isNotified,
+                'dateCreated' => $dateCreated,
+                'dateUpdated' => $dateUpdated,
+                'uid' => StringHelper::UUID(),
+            ])->execute();
+        }
+
+        (new m261001_000000_add_site_id(['db' => $db]))->safeUp();
+        (new m261003_000000_subscription_controls(['db' => $db]))->safeUp();
+        (new m261005_000000_subscription_lifecycle(['db' => $db]))->safeUp();
+        (new m261005_010000_canonical_active_identity(['db' => $db]))->safeUp();
+
+        $migrated = (new Query())->from('{{%backinstock_records}}')->orderBy(['id' => SORT_ASC])->all($db);
+
+        // Expiry and retention still count from the upgrade, as m261005 resets dateUpdated.
+        expect((int)$migrated[0]['siteId'])->toBe($primarySiteId)
+            ->and($migrated[0]['state'])->toBe(SubscriptionModel::STATE_NOTIFIED)
+            ->and(substr($migrated[0]['notifiedAt'], 0, 10))->toBe('2024-01-01')
+            ->and(substr($migrated[0]['dateUpdated'], 0, 10))->not->toBe('2024-01-01')
+            ->and($migrated[1]['state'])->toBe(SubscriptionModel::STATE_ACTIVE)
+            ->and($migrated[1]['notifiedAt'])->toBeNull()
+            ->and(substr($migrated[1]['dateUpdated'], 0, 10))->not->toBe('2024-02-01');
+    } finally {
+        $dropTables();
+        $db->close();
+
+        foreach ($originalConfig as $path => $value) {
+            if ($value === null) {
+                $projectConfig->remove($path);
+            }
+        }
     }
 });
 

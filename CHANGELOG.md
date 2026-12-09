@@ -9,6 +9,7 @@
 - Fixed notification requests failing when a template passes an empty `options` hash through `json_encode`.
 - Fixed the “Cancel subscription” and “Erase subscriber data” actions on a variant’s Subscriptions tab not opening their confirmation dialog.
 - Fixed updating from 4.1 failing when a request belonged to a site that had been deleted.
+- Fixed notifications sent before upgrading directly from 4.1.8 or earlier showing the upgrade time as their sent date.
 - Fixed the confirm and cancel links in emails sent by a console queue worker pointing to the front end on headless sites that set `baseCpUrl` and `omitScriptNameInUrls`.
 - Fixed the “View product” link in the default availability email opening the product’s default variant when product URLs include a query string. If you’ve customised the “When a subscribed product is available again” System Message, change `{{ variant.url }}` to `{{ variant.url|raw }}`.
 - Fixed completed-history retention removing delivery records that a restock still in progress relies on, which could notify more customers than there was stock for.
