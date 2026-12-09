@@ -703,7 +703,7 @@ class DashboardController extends Controller
         }
 
         $direction = $sortDirection === 'asc' ? SORT_ASC : SORT_DESC;
-        $identitySiteId = Craft::$app->getSites()->getCurrentSite()->id;
+        [$identitySiteId, $fallbackSiteId] = $this->_identitySiteIds();
         $orderedQuery = (new Query())
             ->select(['demand.*'])
             ->from(['demand' => $demandQuery])
@@ -712,11 +712,18 @@ class DashboardController extends Controller
             ->leftJoin(['commerceProduct' => '{{%commerce_products}}'], '[[commerceProduct.id]] = [[commerceVariant.primaryOwnerId]]')
             ->leftJoin(['productType' => '{{%commerce_producttypes}}'], '[[productType.id]] = [[commerceProduct.typeId]]')
             ->leftJoin(['variantSite' => '{{%elements_sites}}'], '[[variantSite.elementId]] = [[commerceVariant.id]] AND [[variantSite.siteId]] = :identitySiteId', [':identitySiteId' => $identitySiteId])
-            ->leftJoin(['productSite' => '{{%elements_sites}}'], '[[productSite.elementId]] = [[commerceProduct.id]] AND [[productSite.siteId]] = :identitySiteId', [':identitySiteId' => $identitySiteId]);
+            ->leftJoin(['productSite' => '{{%elements_sites}}'], '[[productSite.elementId]] = [[commerceProduct.id]] AND [[productSite.siteId]] = :identitySiteId', [':identitySiteId' => $identitySiteId])
+            ->leftJoin(['fallbackVariantSite' => '{{%elements_sites}}'], '[[fallbackVariantSite.elementId]] = [[commerceVariant.id]] AND [[fallbackVariantSite.siteId]] = :fallbackSiteId', [':fallbackSiteId' => $fallbackSiteId])
+            ->leftJoin(['fallbackProductSite' => '{{%elements_sites}}'], '[[fallbackProductSite.elementId]] = [[commerceProduct.id]] AND [[fallbackProductSite.siteId]] = :fallbackSiteId', [':fallbackSiteId' => $fallbackSiteId]);
+
+        // Sort by the same site's titles that _variantsById() shows.
+        $productTitle = 'COALESCE([[productSite.title]], [[fallbackProductSite.title]])';
+        $variantTitle = 'COALESCE([[variantSite.title]], [[fallbackVariantSite.title]])';
+        $titleDirection = $direction === SORT_ASC ? 'ASC' : 'DESC';
 
         $orderedQuery->orderBy(match ($sort) {
-            'title' => ['productSite.title' => $direction, 'variantSite.title' => $direction, 'demand.variantId' => SORT_ASC],
-            'productType' => ['productType.name' => $direction, 'productSite.title' => SORT_ASC, 'variantSite.title' => SORT_ASC, 'demand.variantId' => SORT_ASC],
+            'title' => [new Expression("$productTitle $titleDirection"), new Expression("$variantTitle $titleDirection"), 'demand.variantId' => SORT_ASC],
+            'productType' => ['productType.name' => $direction, new Expression("$productTitle ASC"), new Expression("$variantTitle ASC"), 'demand.variantId' => SORT_ASC],
             'sku' => ['purchasable.sku' => $direction, 'demand.variantId' => SORT_ASC],
             'recent' => ['demand.lastSubscriptionAt' => $direction, 'demand.variantId' => SORT_ASC],
             default => ['demand.activeCount' => $direction, 'demand.lastSubscriptionAt' => SORT_DESC, 'demand.variantId' => SORT_ASC],
@@ -1083,8 +1090,30 @@ class DashboardController extends Controller
         }, $runs);
     }
 
+    /**
+     * Variants are loaded from any site, so demand for a product that isn't on the current site still has a title.
+     * Each variant is loaded once, from the CP's current site, or the primary site when it isn't on the current one.
+     */
     private function _variantsById(array $variantIds): array
     {
-        return $variantIds ? Variant::find()->id($variantIds)->site('*')->status(null)->with(['owner'])->indexBy('id')->all() : [];
+        return $variantIds ? Variant::find()
+            ->id($variantIds)
+            ->site('*')
+            ->unique()
+            ->preferSites($this->_identitySiteIds())
+            ->status(null)
+            ->with(['owner'])
+            ->indexBy('id')
+            ->all() : [];
+    }
+
+    /**
+     * The sites whose product and variant titles the CP shows and sorts by, in order of preference.
+     */
+    private function _identitySiteIds(): array
+    {
+        $sites = Craft::$app->getSites();
+
+        return [$sites->getCurrentSite()->id, $sites->getPrimarySite()->id];
     }
 }
