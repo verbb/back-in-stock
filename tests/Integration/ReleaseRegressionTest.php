@@ -24,6 +24,7 @@ use craft\commerce\Plugin as Commerce;
 use craft\db\Query;
 use craft\events\DefineUrlEvent;
 use craft\helpers\Db;
+use craft\helpers\FileHelper;
 use craft\helpers\StringHelper;
 use craft\helpers\UrlHelper;
 use craft\services\Gc;
@@ -600,6 +601,50 @@ it('keeps the variant parameter in the availability System Message product link'
     expect((string)$email->getHtmlBody())->toContain('href="https://example.test/index.php?p=shoes/variant-link&amp;variant=' . $variant->id . '"')
         ->not->toContain('&amp;amp;')
         ->and((string)$email->getTextBody())->toContain('(https://example.test/index.php?p=shoes/variant-link&variant=' . $variant->id . ')');
+});
+
+it('loads email templates set with an alias for a folder under the templates path', function() {
+    // The settings fields suggest aliases, and `@templates` expands to a filesystem path the view can't load by name.
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    $folder = 'bis-alias-' . StringHelper::randomString(6);
+    $templatesPath = Craft::$app->getPath()->getSiteTemplatesPath();
+    $variant = $this->createVariant();
+    $subscription = $this->createSubscription($variant, 'alias@example.test');
+    $service = BackInStock::$plugin->getService();
+    $sent = [];
+    $handler = function(verbb\backinstock\events\SubscriptionMessageEvent $event) use (&$sent): void {
+        $sent[] = $event->message;
+    };
+
+    FileHelper::writeToFile("$templatesPath/$folder/available.twig", 'Alias template for {{ variant.title }}');
+    $_SERVER['BIS_TEST_EMAIL_TEMPLATE'] = "@templates/$folder/available";
+    $service->on(verbb\backinstock\services\Service::EVENT_BEFORE_SEND_SUBSCRIPTION_MESSAGE, $handler);
+
+    try {
+        $settings->emailTemplate = "$folder/available";
+        $plainTemplate = $settings->getEmailTemplate();
+        $settings->confirmationEmailTemplate = '$BIS_TEST_EMAIL_TEMPLATE';
+        $envTemplate = $settings->getConfirmationEmailTemplate();
+        $settings->emailTemplate = "@templates/$folder/available";
+        $aliasTemplate = $settings->getEmailTemplate();
+
+        withMailResult(true, function() use ($service, $subscription, $settings, &$result): void {
+            $result = $service->sendSubscriptionMessage($subscription, 'back_in_stock_available', $settings->getEmailTemplate(), $settings->emailSubject);
+        });
+    } finally {
+        $service->off(verbb\backinstock\services\Service::EVENT_BEFORE_SEND_SUBSCRIPTION_MESSAGE, $handler);
+        unset($_SERVER['BIS_TEST_EMAIL_TEMPLATE']);
+        FileHelper::removeDirectory("$templatesPath/$folder");
+    }
+
+    expect($result)->toBe(['status' => DeliveryAttemptModel::STATUS_SENT, 'code' => null, 'message' => null])
+        ->and($aliasTemplate)->toBe("$folder/available")
+        ->and($envTemplate)->toBe("$folder/available")
+        ->and($plainTemplate)->toBe("$folder/available")
+        ->and($sent)->toHaveCount(1)
+        ->and((string)$sent[0]->getSymfonyEmail()->getHtmlBody())->toContain('Alias template for ' . $variant->title);
 });
 
 it('renders the cancellation prompt with a form and results without one', function() {

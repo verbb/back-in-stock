@@ -25,6 +25,7 @@
 - Fixed emails sent from a custom or bundled email template showing another site’s name and URL when the queue handled several sites’ emails in one run.
 - Fixed email subjects not being translated into the customer’s language when sending from an email template, as they were in 4.1.
 - Fixed the cancellation page for an already-notified or expired request saying no more notifications would be sent, when the customer had subscribed to the same product again.
+- Fixed email template settings that use an alias such as `@templates` failing to find the template.
 
 ## 4.2.3 - 2026-12-02
 

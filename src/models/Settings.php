@@ -4,6 +4,7 @@ namespace verbb\backinstock\models;
 use Craft;
 use craft\base\Model;
 use craft\helpers\App;
+use craft\helpers\FileHelper;
 
 class Settings extends Model
 {
@@ -77,11 +78,38 @@ class Settings extends Model
 
     public function getConfirmationEmailTemplate(): ?string
     {
-        return App::parseEnv($this->confirmationEmailTemplate);
+        return $this->_parseTemplatePath($this->confirmationEmailTemplate);
     }
 
     public function getEmailTemplate(): ?string
     {
-        return App::parseEnv($this->emailTemplate);
+        return $this->_parseTemplatePath($this->emailTemplate);
+    }
+
+
+    // Private Methods
+    // =========================================================================
+
+    /**
+     * The template fields suggest aliases, but aliases such as `@templates` expand to a filesystem path, and Craft's
+     * view only loads templates by their name relative to the templates folder. Paths inside that folder are converted
+     * to that name; anything else is returned as parsed.
+     */
+    private function _parseTemplatePath(?string $value): ?string
+    {
+        $path = App::parseEnv($value);
+
+        if (!$path) {
+            return $path;
+        }
+
+        $templatesPath = FileHelper::normalizePath(Craft::$app->getPath()->getSiteTemplatesPath(), '/') . '/';
+        $normalizedPath = FileHelper::normalizePath($path, '/');
+
+        if (str_starts_with($normalizedPath, $templatesPath)) {
+            return substr($normalizedPath, strlen($templatesPath));
+        }
+
+        return $path;
     }
 }
