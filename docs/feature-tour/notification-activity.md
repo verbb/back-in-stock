@@ -39,7 +39,7 @@ A notification's page shows how many subscribers were waiting, how many were sel
 
 ## Finding Notifications That Need Review
 
-A notification needs review when any of its emails failed or couldn't be confirmed, and stays that way until someone marks it as reviewed. While any notification from the last 30 days needs review, the **Overview** shows an alert with how many emails failed and how many couldn't be confirmed. **Review notifications** opens the affected notifications directly when they all belong to one variant, or **Products** filtered to the affected variants otherwise.
+A notification needs review when any of its emails failed or couldn't be confirmed, and stays that way until someone marks it as reviewed. While a notification needs review and one of its emails failed or couldn't be confirmed in the last 30 days, the **Overview** shows an alert with how many emails failed and how many couldn't be confirmed. **Review notifications** opens the affected notifications directly when they all belong to one variant, or **Products** filtered to the affected variants otherwise.
 
 ![The Overview alert for failed and unconfirmed notifications.](../../screenshots/overview-notifications.png)
 

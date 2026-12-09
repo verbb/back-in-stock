@@ -2,6 +2,7 @@
 namespace verbb\backinstock\controllers;
 
 use verbb\backinstock\BackInStock;
+use verbb\backinstock\models\DeliveryAttempt as DeliveryAttemptModel;
 use verbb\backinstock\models\Settings;
 use verbb\backinstock\models\Subscription as SubscriptionModel;
 use verbb\backinstock\records\DeliveryAttempt;
@@ -691,13 +692,12 @@ class DashboardController extends Controller
         }
 
         if ($attention) {
-            $thirtyDaysAgo = Db::prepareDateForDb((new DateTime())->modify('-30 days'));
             $matchingReviewVariants = (new Query())
                 ->select('variantId')
                 ->from(RestockRun::tableName())
                 ->where(['or', ['>', 'failedCount', 0], ['>', 'unknownCount', 0]])
                 ->andWhere(['reviewedAt' => null])
-                ->andWhere(['>=', 'openedAt', $thirtyDaysAgo]);
+                ->andWhere($this->_recentProblemCondition());
             $totalQuery->andWhere(['in', 'variantId', $matchingReviewVariants]);
             $demandQuery->andWhere(['in', 'variantId', $matchingReviewVariants]);
         }
@@ -789,8 +789,8 @@ class DashboardController extends Controller
     }
 
     /**
-     * Returns failed and unconfirmed counts per variant for notifications opened in the last 30 days, matching the
-     * Overview alert and the Products review filter. Limit to `$variantIds` for one table page.
+     * Returns failed and unconfirmed counts per variant for notifications with a problem recorded in the last 30 days,
+     * matching the Overview alert and the Products review filter. Limit to `$variantIds` for one table page.
      */
     private function _reviewCounts(?array $variantIds = null): array
     {
@@ -807,7 +807,7 @@ class DashboardController extends Controller
             ->from(RestockRun::tableName())
             ->where(['or', ['>', 'failedCount', 0], ['>', 'unknownCount', 0]])
             ->andWhere(['reviewedAt' => null])
-            ->andWhere(['>=', 'openedAt', Db::prepareDateForDb((new DateTime())->modify('-30 days'))])
+            ->andWhere($this->_recentProblemCondition())
             ->groupBy(['variantId']);
 
         if ($variantIds !== null) {
@@ -821,6 +821,19 @@ class DashboardController extends Controller
         }
 
         return $counts;
+    }
+
+    /**
+     * Limits a runs query to notifications with a failed or unconfirmed send recorded in the last 30 days. A run stays
+     * open while its variant stays in stock, so when it opened says nothing about how recent its problems are.
+     */
+    private function _recentProblemCondition(): array
+    {
+        return ['in', 'id', DeliveryAttempt::find()
+            ->select('runId')
+            ->where(['status' => [DeliveryAttemptModel::STATUS_FAILED, DeliveryAttemptModel::STATUS_UNKNOWN]])
+            ->andWhere(['>=', 'completedAt', Db::prepareDateForDb((new DateTime())->modify('-30 days'))]),
+        ];
     }
 
     private function _stockLabel(?Variant $variant): string
@@ -890,11 +903,10 @@ class DashboardController extends Controller
         }
 
         if ($attention) {
-            $thirtyDaysAgo = Db::prepareDateForDb((new DateTime())->modify('-30 days'));
             $runQuery
                 ->andWhere(['or', ['>', 'failedCount', 0], ['>', 'unknownCount', 0]])
                 ->andWhere(['reviewedAt' => null])
-                ->andWhere(['>=', 'openedAt', $thirtyDaysAgo]);
+                ->andWhere($this->_recentProblemCondition());
         }
 
         $includeSubscriptions = !$attention && $type !== 'notification';

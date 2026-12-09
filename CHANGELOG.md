@@ -31,6 +31,7 @@
 - Fixed an error when calling the deprecated `Logs::getAllLogs()` method.
 - Fixed the deprecated `findInterestedEmails()` method only checking the oldest waiting subscriber’s site, so customers waiting on other sites or stores weren’t notified.
 - Fixed rate-limited notification requests from a normal form showing an error page instead of returning to the page with an error message.
+- Fixed the Overview review alert and the **Needs review** filters leaving out failed or unconfirmed emails recorded in the last 30 days when their notification opened earlier.
 
 ## 4.2.3 - 2026-12-02
 
