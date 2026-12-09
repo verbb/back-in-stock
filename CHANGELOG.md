@@ -39,6 +39,7 @@
 - Fixed Activity showing a confirmation request as “Customer subscribed” once it was confirmed, expired or cancelled.
 - Fixed a notification’s page saying its delivery attempts hadn’t been created yet after Completed History Retention removed its recipients.
 - Fixed the Overview’s “View all waiting products” link not showing the most-waited-for products first when a different sort had been saved on Products.
+- Fixed old Back in Stock control panel URLs redirecting endlessly on servers that pass Craft’s path parameter in the query string with `omitScriptNameInUrls` enabled.
 
 ## 4.2.3 - 2026-12-02
 

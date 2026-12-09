@@ -76,7 +76,8 @@ class DashboardController extends Controller
     {
         $this->_requireDashboardAccess();
 
-        return $this->redirect(UrlHelper::cpUrl('back-in-stock', $this->request->getQueryParams()));
+        // Craft's path param would route the target back here when the script name is omitted from URLs.
+        return $this->redirect(UrlHelper::cpUrl('back-in-stock', $this->request->getQueryParamsWithoutPath()));
     }
 
     public function actionProducts(): Response
@@ -427,7 +428,7 @@ class DashboardController extends Controller
             throw new NotFoundHttpException(Craft::t('craft-commerce-back-in-stock', 'Run not found.'));
         }
 
-        return $this->redirect(UrlHelper::cpUrl("back-in-stock/products/{$run->variantId}/activity/$runId", $this->request->getQueryParams()));
+        return $this->redirect(UrlHelper::cpUrl("back-in-stock/products/{$run->variantId}/activity/$runId", $this->request->getQueryParamsWithoutPath()));
     }
 
     public function actionHistoryDetail(int $runId): Response
