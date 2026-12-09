@@ -55,7 +55,7 @@
                         </a></li>
                     {% endfor %}
                 </ul>
-                <div class="bis-overview__more"><pk-button variant="link" href="{{ url('back-in-stock/products', {demand: 'active'}) }}">{{ 'View all waiting products' | t('craft-commerce-back-in-stock') }}<pk-icon slot="end" icon="arrow-right"></pk-icon></pk-button></div>
+                <div class="bis-overview__more"><pk-button variant="link" href="{{ url('back-in-stock/products', {demand: 'active', sort: 'waiting'}) }}">{{ 'View all waiting products' | t('craft-commerce-back-in-stock') }}<pk-icon slot="end" icon="arrow-right"></pk-icon></pk-button></div>
                 {% else %}
                     <pk-state-panel class="bis-overview__empty" size="sm" heading="{{ 'Nobody is waiting for a product' | t('craft-commerce-back-in-stock') }}" heading-level="3" hide-icon>
                         {{ 'Customers who ask about a sold-out variant show up here until it’s back.' | t('craft-commerce-back-in-stock') }}

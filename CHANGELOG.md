@@ -38,6 +38,7 @@
 - Fixed retrying failed sends on a notification that had already finished changing its “Finished” time to when the retry ran.
 - Fixed Activity showing a confirmation request as “Customer subscribed” once it was confirmed, expired or cancelled.
 - Fixed a notification’s page saying its delivery attempts hadn’t been created yet after Completed History Retention removed its recipients.
+- Fixed the Overview’s “View all waiting products” link not showing the most-waited-for products first when a different sort had been saved on Products.
 
 ## 4.2.3 - 2026-12-02
 
