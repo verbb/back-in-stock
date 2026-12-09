@@ -5,6 +5,7 @@ use verbb\backinstock\events\DeliveryAttemptEvent;
 use verbb\backinstock\events\RecipientSelectionEvent;
 use verbb\backinstock\events\SubscriptionEvent;
 use verbb\backinstock\events\SubscriptionMessageEvent;
+use verbb\backinstock\events\SubscriptionStateEvent;
 use verbb\backinstock\models\DeliveryAttempt as DeliveryAttemptModel;
 use verbb\backinstock\models\Log;
 use verbb\backinstock\models\Settings;
@@ -18,6 +19,9 @@ use verbb\backinstock\services\Subscriptions;
 
 use craft\commerce\Plugin as Commerce;
 use craft\helpers\Db;
+use craft\helpers\StringHelper;
+
+use yii\base\Event;
 
 uses(verbb\backinstock\tests\Integration\TestCase::class);
 
@@ -212,4 +216,59 @@ it('expires stale requests and removes only old completed history', function() {
         ->and(Subscription::findOne($active->id))->toBeNull()
         ->and(Subscription::findOne($notified->id))->toBeNull()
         ->and(Subscription::findOne($pending->id))->not->toBeNull();
+});
+
+it('expires a large backlog of stale requests in batches with an event for each', function() {
+    $variant = $this->createVariant();
+    $old = Db::prepareDateForDb((new DateTime())->modify('-400 days'));
+    $rows = [];
+
+    // More than two expiry batches, inserted directly as an upgraded store's legacy rows would be.
+    foreach (range(1, 1001) as $number) {
+        $email = "backlog-$number@example.test";
+        $rows[] = [$email, $variant->id, $variant->siteId, 'en-US', 0, SubscriptionModel::createRecipientKey($email), $variant->storeId, SubscriptionModel::STATE_ACTIVE, hash('sha256', "backlog-active-$number"), $old, $old, StringHelper::UUID()];
+    }
+
+    Craft::$app->getDb()->createCommand()->batchInsert(Subscription::tableName(), ['email', 'variantId', 'siteId', 'locale', 'isNotified', 'recipientKey', 'storeId', 'state', 'activeKey', 'dateCreated', 'dateUpdated', 'uid'], $rows)->execute();
+
+    // Track how many found rows are waiting to be saved at once, which is what a whole-backlog load makes unbounded.
+    $found = 0;
+    $updated = 0;
+    $mostHeld = 0;
+    $events = [];
+    $onFind = function() use (&$found): void {
+        $found++;
+    };
+    $onUpdate = function() use (&$found, &$updated, &$mostHeld): void {
+        $mostHeld = max($mostHeld, $found - $updated);
+        $updated++;
+    };
+    $onStateChange = function(SubscriptionStateEvent $event) use (&$events): void {
+        $events[] = "$event->previousState>$event->newState:$event->source";
+    };
+    $subscriptions = BackInStock::$plugin->getSubscriptions();
+    Event::on(Subscription::class, Subscription::EVENT_AFTER_FIND, $onFind);
+    Event::on(Subscription::class, Subscription::EVENT_AFTER_UPDATE, $onUpdate);
+    $subscriptions->on(Subscriptions::EVENT_AFTER_CHANGE_SUBSCRIPTION_STATE, $onStateChange);
+
+    try {
+        $expired = $subscriptions->expireStale();
+    } finally {
+        Event::off(Subscription::class, Subscription::EVENT_AFTER_FIND, $onFind);
+        Event::off(Subscription::class, Subscription::EVENT_AFTER_UPDATE, $onUpdate);
+        $subscriptions->off(Subscriptions::EVENT_AFTER_CHANGE_SUBSCRIPTION_STATE, $onStateChange);
+    }
+
+    $states = Subscription::find()
+        ->select(['state', 'count' => 'COUNT(*)'])
+        ->where(['variantId' => $variant->id])
+        ->groupBy(['state'])
+        ->asArray()
+        ->all();
+
+    expect($expired)->toBe(1001)
+        ->and(array_column($states, 'count', 'state'))->toEqual([SubscriptionModel::STATE_EXPIRED => 1001])
+        ->and(array_count_values($events))->toBe([SubscriptionModel::STATE_ACTIVE . '>' . SubscriptionModel::STATE_EXPIRED . ':reconciliation' => 1001])
+        ->and(Subscription::find()->where(['variantId' => $variant->id, 'activeKey' => null, 'pendingKey' => null])->andWhere(['not', ['expiredAt' => null]])->count())->toEqual(1001)
+        ->and($mostHeld)->toBeLessThanOrEqual(500);
 });

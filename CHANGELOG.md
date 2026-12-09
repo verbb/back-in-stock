@@ -14,6 +14,7 @@
 - Fixed a product that sold out while disabled not starting a new restock when it came back, which could stop waiting customers being notified.
 - Fixed customers not being notified when a product is enabled or restored after its stock arrived while it was disabled or in the trash.
 - Fixed Back in Stock emails ignoring the sender set for a site under Craft’s email Site Overrides when no plugin sender is configured.
+- Fixed expiring a large number of stale back-in-stock requests at once running out of memory, which left them all active and stopped old history being purged.
 
 ## 4.2.3 - 2026-12-02
 

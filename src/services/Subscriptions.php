@@ -29,6 +29,8 @@ class Subscriptions extends Component
 
     public const CANCEL_SOURCE_OPERATOR = 'operator';
 
+    private const EXPIRY_BATCH_SIZE = 500;
+
 
     // Public Methods
     // =========================================================================
@@ -267,24 +269,34 @@ class Subscriptions extends Component
         ];
 
         foreach ($queries as [$state, $cutoff]) {
-            $subscriptions = Subscription::find()
-                ->where(['state' => $state])
-                ->andWhere(['<', 'dateUpdated', Db::prepareDateForDb($cutoff)])
-                ->all();
+            // An upgraded store's legacy requests all go stale on the same day, and this runs inside Craft's garbage
+            // collection, so load them in batches. Paging by ID always moves on, even past a row that didn't save.
+            $lastId = 0;
 
-            foreach ($subscriptions as $subscription) {
-                $previousState = $subscription->state;
-                $subscription->state = SubscriptionModel::STATE_EXPIRED;
-                $subscription->activeKey = null;
-                $subscription->pendingKey = null;
-                $subscription->expiredAt = Db::prepareDateForDb($now);
-                $saved = $subscription->save(false);
-                $expired += (int)$saved;
+            do {
+                $subscriptions = Subscription::find()
+                    ->where(['state' => $state])
+                    ->andWhere(['<', 'dateUpdated', Db::prepareDateForDb($cutoff)])
+                    ->andWhere(['>', 'id', $lastId])
+                    ->orderBy(['id' => SORT_ASC])
+                    ->limit(self::EXPIRY_BATCH_SIZE)
+                    ->all();
 
-                if ($saved) {
-                    $this->_triggerStateChange($subscription, $previousState, 'reconciliation');
+                foreach ($subscriptions as $subscription) {
+                    $lastId = $subscription->id;
+                    $previousState = $subscription->state;
+                    $subscription->state = SubscriptionModel::STATE_EXPIRED;
+                    $subscription->activeKey = null;
+                    $subscription->pendingKey = null;
+                    $subscription->expiredAt = Db::prepareDateForDb($now);
+                    $saved = $subscription->save(false);
+                    $expired += (int)$saved;
+
+                    if ($saved) {
+                        $this->_triggerStateChange($subscription, $previousState, 'reconciliation');
+                    }
                 }
-            }
+            } while (count($subscriptions) === self::EXPIRY_BATCH_SIZE);
         }
 
         return $expired;
