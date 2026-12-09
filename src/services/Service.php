@@ -389,6 +389,10 @@ class Service extends Component
         $originalSite = $sites->getCurrentSite();
         $originalLanguage = Craft::$app->language;
 
+        // 4.1's template getters fell back to the bundled template, and 4.1-era code passes their result here. Since 4.2
+        // they return null for "use the System Message", which this legacy path can't send, so keep the 4.1 fallback.
+        $templatePath = $templatePath ?: 'craft-commerce-back-in-stock/emails/notification';
+
         $site = $log->siteId ? $sites->getSiteById($log->siteId) : null;
 
         if (!$log->variantId || !$site) {
