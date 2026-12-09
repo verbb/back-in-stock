@@ -91,6 +91,8 @@ This event reports the completed selection. Changing its `subscriptions` array d
 
 The event that is triggered immediately before a confirmation, verification, or availability message is handed to Craft’s mailer. Listeners can modify the Craft message or set `$event->isValid` to `false` to cancel delivery. Cancelling the event does not cancel or delete the subscription.
 
+Messages sent from a System Message, which includes every verification message, aren’t rendered yet when this event is triggered. Craft renders the System Message’s subject and body as the mailer sends it, so a subject or body set here is replaced, while changes to the recipients, sender, reply-to address and `$event->message->variables` are kept. To change the wording, edit the message in **Utilities → System Messages**, where it can use any variables a listener adds, or use a custom email template as described in [Editing Message Content](docs:feature-tour/email-messages#editing-message-content). Messages from a custom template arrive with their subject and body already rendered, and changes to them are sent as they are.
+
 ```php
 use verbb\backinstock\events\SubscriptionMessageEvent;
 use verbb\backinstock\services\Service;
