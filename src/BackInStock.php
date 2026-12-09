@@ -240,11 +240,13 @@ class BackInStock extends Plugin
                 'subject' => Craft::t('craft-commerce-back-in-stock', 'Confirm your notification for {{ variant.title }}'),
                 'body' => Craft::t('craft-commerce-back-in-stock', "Confirm that you want to hear when {{ variant.title }} is available again.\n\n[Confirm notification]({{ verifyUrl }})\n\nIf you did not make this request, you can ignore this email."),
             ];
+            // `variant.url` is a plain string, and its `&variant=` would be encoded twice in the HTML body, once by Craft's
+            // escaping and again by Markdown, so it's output raw like the `cancelUrl` and `verifyUrl` markup.
             $event->messages[] = [
                 'key' => 'back_in_stock_available',
                 'heading' => Craft::t('craft-commerce-back-in-stock', 'When a subscribed product is available again'),
                 'subject' => Craft::t('craft-commerce-back-in-stock', '{{ variant.title }} is back in stock'),
-                'body' => Craft::t('craft-commerce-back-in-stock', "{{ variant.title }} is available again.\n\n[View product]({{ variant.url }})\n\n[Cancel this notification]({{ cancelUrl }})"),
+                'body' => Craft::t('craft-commerce-back-in-stock', "{{ variant.title }} is available again.\n\n[View product]({{ variant.url|raw }})\n\n[Cancel this notification]({{ cancelUrl }})"),
             ];
         });
     }

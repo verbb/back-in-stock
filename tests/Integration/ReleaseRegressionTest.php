@@ -14,11 +14,14 @@ use verbb\backinstock\records\DeliveryAttempt;
 use verbb\backinstock\records\RestockRun;
 use verbb\backinstock\records\Subscription;
 
+use craft\base\Element;
 use craft\commerce\collections\InventoryMovementCollection;
+use craft\commerce\elements\Product;
 use craft\commerce\enums\InventoryTransactionType;
 use craft\commerce\models\inventory\InventoryCommittedMovement;
 use craft\commerce\Plugin as Commerce;
 use craft\db\Query;
+use craft\events\DefineUrlEvent;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use craft\helpers\UrlHelper;
@@ -27,6 +30,7 @@ use craft\web\View;
 
 use Symfony\Component\Mailer\Transport;
 
+use yii\base\Event;
 use yii\mail\BaseMailer;
 use yii\mail\MailEvent;
 use yii\queue\PushEvent;
@@ -533,6 +537,40 @@ it('passes lifecycle links to the System Message as markup, so their query survi
 
     $html = (string)$sent[0]->getSymfonyEmail()->getHtmlBody();
     expect($html)->toContain('&amp;cancellationToken=')->not->toContain('&amp;amp;');
+});
+
+it('keeps the variant parameter in the availability System Message product link', function() {
+    // Commerce adds `variant` to the product URL, so it follows an `&` when the product URL already has a query
+    // string, such as `index.php?p=` on sites that don't omit the script name.
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    $variant = $this->createVariant();
+    $subscription = $this->createSubscription($variant, 'variant-link@example.test');
+    $service = BackInStock::$plugin->getService();
+    $sent = [];
+    $urlHandler = function(DefineUrlEvent $event): void {
+        $event->url = 'https://example.test/index.php?p=shoes/variant-link';
+    };
+    $sendHandler = function(verbb\backinstock\events\SubscriptionMessageEvent $event) use (&$sent): void {
+        $sent[] = $event->message;
+    };
+    Event::on(Product::class, Element::EVENT_DEFINE_URL, $urlHandler);
+    $service->on(verbb\backinstock\services\Service::EVENT_BEFORE_SEND_SUBSCRIPTION_MESSAGE, $sendHandler);
+
+    try {
+        withMailResult(true, fn() => $service->sendSubscriptionMessage($subscription, 'back_in_stock_available'));
+    } finally {
+        Event::off(Product::class, Element::EVENT_DEFINE_URL, $urlHandler);
+        $service->off(verbb\backinstock\services\Service::EVENT_BEFORE_SEND_SUBSCRIPTION_MESSAGE, $sendHandler);
+    }
+
+    expect($sent)->toHaveCount(1);
+
+    $email = $sent[0]->getSymfonyEmail();
+    expect((string)$email->getHtmlBody())->toContain('href="https://example.test/index.php?p=shoes/variant-link&amp;variant=' . $variant->id . '"')
+        ->not->toContain('&amp;amp;')
+        ->and((string)$email->getTextBody())->toContain('(https://example.test/index.php?p=shoes/variant-link&variant=' . $variant->id . ')');
 });
 
 it('renders the cancellation prompt with a form and results without one', function() {
