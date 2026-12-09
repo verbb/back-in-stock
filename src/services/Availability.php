@@ -9,6 +9,7 @@ use verbb\backinstock\models\RestockRun as RestockRunModel;
 use verbb\backinstock\models\Settings;
 use verbb\backinstock\models\Subscription as SubscriptionModel;
 use verbb\backinstock\queue\jobs\DeliverAttempt;
+use verbb\backinstock\queue\jobs\EvaluateAvailability;
 use verbb\backinstock\records\DeliveryAttempt;
 use verbb\backinstock\records\RestockRun;
 use verbb\backinstock\records\Subscription;
@@ -32,6 +33,10 @@ class Availability extends Component
     // =========================================================================
 
     public const EVENT_AFTER_SELECT_NOTIFICATION_RECIPIENTS = 'afterSelectNotificationRecipients';
+
+    private const SELECTION_MUTEX_PREFIX = 'back-in-stock:select-recipients:';
+    private const SELECTION_LOCK_TIMEOUT = 60;
+    private const SELECTION_RETRY_DELAY = 30;
 
 
     // Public Methods
@@ -99,7 +104,30 @@ class Availability extends Component
         $run->lastEvaluatedAt = $now;
         $run->save(false);
 
-        $this->_selectRecipients($run, $variant, $stock);
+        // Each inventory change queues an evaluation per subscribed site, so parallel queue workers can evaluate the
+        // same run at once. Selection counts the run's places and then fills them, so it must not overlap.
+        $mutex = Craft::$app->getMutex();
+        $lockName = self::SELECTION_MUTEX_PREFIX . $availabilityKey;
+
+        if (!$mutex->acquire($lockName, self::SELECTION_LOCK_TIMEOUT)) {
+            // Still busy after the wait, so try again shortly rather than lose this stock reading.
+            BackInStock::warning("Could not lock restock run $run->id for recipient selection. Evaluation requeued.");
+            Craft::$app->getQueue()->delay(self::SELECTION_RETRY_DELAY)->push(new EvaluateAvailability([
+                'variantId' => $variantId,
+                'siteId' => $siteId,
+            ]));
+
+            return $run;
+        }
+
+        try {
+            // Another evaluation may have selected recipients or closed the run while this one waited for the lock.
+            if ($run->refresh() && $run->availabilityKey === $availabilityKey) {
+                $this->_selectRecipients($run, $variant, $stock);
+            }
+        } finally {
+            $mutex->release($lockName);
+        }
 
         return $run;
     }
@@ -155,9 +183,21 @@ class Availability extends Component
     {
         $now = Db::prepareDateForDb(new DateTime());
 
-        foreach (RestockRun::find()->where(['availabilityKey' => $availabilityKey])->all() as $run) {
-            $run->lastEvaluatedAt = $now;
-            BackInStock::$plugin->getDelivery()->closeSoldOutRun($run);
+        // Take the selection lock so a selection that began before the sell-out can't add sends after the run closes.
+        // Close anyway if it stays busy, as leaving the run open would let it absorb the next restock.
+        $mutex = Craft::$app->getMutex();
+        $lockName = self::SELECTION_MUTEX_PREFIX . $availabilityKey;
+        $locked = $mutex->acquire($lockName, self::SELECTION_LOCK_TIMEOUT);
+
+        try {
+            foreach (RestockRun::find()->where(['availabilityKey' => $availabilityKey])->all() as $run) {
+                $run->lastEvaluatedAt = $now;
+                BackInStock::$plugin->getDelivery()->closeSoldOutRun($run);
+            }
+        } finally {
+            if ($locked) {
+                $mutex->release($lockName);
+            }
         }
     }
 
