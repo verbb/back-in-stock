@@ -20,6 +20,7 @@ use verbb\backinstock\records\Subscription;
 use craft\base\Element;
 use craft\commerce\collections\InventoryMovementCollection;
 use craft\commerce\elements\Product;
+use craft\commerce\elements\Variant;
 use craft\commerce\enums\InventoryTransactionType;
 use craft\commerce\models\inventory\InventoryCommittedMovement;
 use craft\commerce\Plugin as Commerce;
@@ -30,6 +31,7 @@ use craft\helpers\Db;
 use craft\helpers\FileHelper;
 use craft\helpers\StringHelper;
 use craft\helpers\UrlHelper;
+use craft\models\Site;
 use craft\services\Gc;
 use craft\web\View;
 
@@ -1163,4 +1165,55 @@ it('does not tell a customer notifications have stopped when an old cancellation
     $prompt = openCancellationLink($waiting);
 
     expect($prompt['requiresPost'] ?? false)->toBeTrue();
+});
+
+it('counts each variant and restock run once when reconciling subscribers on several sites of one store', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->notificationPolicy = Settings::NOTIFICATION_POLICY_ALL;
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    $sites = Craft::$app->getSites();
+    $primarySite = $sites->getPrimarySite();
+
+    // A second site in the primary site's group, which Commerce assigns to the primary store.
+    $otherSite = new Site([
+        'groupId' => $primarySite->groupId,
+        'name' => 'Reconcile Site',
+        'handle' => 'reconcileSite' . bin2hex(random_bytes(4)),
+        'language' => $primarySite->language,
+        'hasUrls' => false,
+        'primary' => false,
+        'enabled' => true,
+    ]);
+    expect($sites->saveSite($otherSite))->toBeTrue();
+
+    try {
+        $variant = $this->createVariant(0, null, [$otherSite->id]);
+        $otherSiteVariant = Variant::find()->id($variant->id)->siteId($otherSite->id)->status(null)->one();
+
+        expect($otherSiteVariant)->not->toBeNull()
+            ->and($otherSiteVariant->storeId)->toBe($variant->storeId);
+
+        $this->createSubscription($variant, 'reconcile-primary@example.test');
+        $this->createSubscription($otherSiteVariant, 'reconcile-other@example.test');
+        $availability = BackInStock::$plugin->getAvailability();
+
+        $outOfStock = $availability->reconcile();
+        Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 5);
+        $inStock = $availability->reconcile();
+
+        expect(['outOfStock' => $outOfStock, 'inStock' => $inStock])->toBe([
+            'outOfStock' => ['evaluated' => 1, 'runs' => 0],
+            'inStock' => ['evaluated' => 1, 'runs' => 1],
+        ]);
+
+        // Both sites still share the store's single run, with one attempt per subscriber.
+        $runs = RestockRun::find()->where(['variantId' => $variant->id])->all();
+
+        expect($runs)->toHaveCount(1)
+            ->and((int)DeliveryAttempt::find()->where(['runId' => $runs[0]->id])->count())->toBe(2);
+    } finally {
+        // Keeps the in-memory site list in step with the database once the test transaction rolls back.
+        $sites->deleteSite($otherSite);
+    }
 });

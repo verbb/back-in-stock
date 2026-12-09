@@ -163,16 +163,20 @@ class Availability extends Component
             }
         }
 
-        $evaluated = 0;
-        $runs = 0;
+        $variantIds = [];
+        $runIds = [];
 
+        // Each site is evaluated, but sites of one store share a run, so count distinct variants and runs rather than evaluations.
         foreach ($targets as [$variantId, $siteId]) {
             $run = $this->evaluate($variantId, $siteId);
-            $evaluated++;
-            $runs += (int)($run !== null);
+            $variantIds[$variantId] = true;
+
+            if ($run) {
+                $runIds[$run->id] = true;
+            }
         }
 
-        return ['evaluated' => $evaluated, 'runs' => $runs];
+        return ['evaluated' => count($variantIds), 'runs' => count($runIds)];
     }
 
 

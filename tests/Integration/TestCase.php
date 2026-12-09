@@ -60,7 +60,7 @@ abstract class TestCase extends BaseTestCase
     // Protected Methods
     // =========================================================================
 
-    protected function createVariant(int $stock = 0, ?FieldLayout $variantFieldLayout = null): Variant
+    protected function createVariant(int $stock = 0, ?FieldLayout $variantFieldLayout = null, array $additionalSiteIds = []): Variant
     {
         $commerce = Commerce::getInstance();
         $site = Craft::$app->getSites()->getPrimarySite();
@@ -74,13 +74,18 @@ abstract class TestCase extends BaseTestCase
             'skuFormat' => null,
             'propagationMethod' => PropagationMethod::All,
         ]);
-        $type->setSiteSettings([
-            $site->id => new ProductTypeSite([
-                'siteId' => $site->id,
+        $siteSettings = [];
+
+        // The product is saved on the primary site and propagates to any additional sites.
+        foreach ([$site->id, ...$additionalSiteIds] as $siteId) {
+            $siteSettings[$siteId] = new ProductTypeSite([
+                'siteId' => $siteId,
                 'hasUrls' => false,
                 'enabledByDefault' => true,
-            ]),
-        ]);
+            ]);
+        }
+
+        $type->setSiteSettings($siteSettings);
         $type->getBehavior('productFieldLayout')->setFieldLayout(new FieldLayout(['type' => Product::class]));
         $type->getBehavior('variantFieldLayout')->setFieldLayout($variantFieldLayout ?? new FieldLayout(['type' => Variant::class]));
 
