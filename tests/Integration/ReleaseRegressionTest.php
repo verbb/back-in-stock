@@ -611,6 +611,103 @@ it('upgrades real 4.1 subscription rows and can resume after a failed attempt', 
     }
 });
 
+it('upgrades 4.1 subscription rows that belong to a deleted site', function() {
+    // A prefixed connection keeps this DDL away from the suite's installed schema and rollback transaction.
+    $db = clone Craft::$app->getDb();
+    $db->tablePrefix = 'bisds_';
+    $projectConfig = Craft::$app->getProjectConfig();
+    $policyPath = 'plugins.craft-commerce-back-in-stock.settings.notificationPolicy';
+    $originalPolicy = $projectConfig->get($policyPath);
+    $emailTemplatePath = 'plugins.craft-commerce-back-in-stock.settings.emailTemplate';
+    $confirmationTemplatePath = 'plugins.craft-commerce-back-in-stock.settings.confirmationEmailTemplate';
+    $tables = ['backinstock_delivery_attempts', 'backinstock_runs', 'backinstock_records', 'commerce_site_stores', 'commerce_variants', 'commerce_stores', 'users'];
+
+    $dropTables = function() use ($db, $tables): void {
+        foreach ($tables as $table) {
+            if ($db->tableExists("{{%$table}}")) {
+                $db->createCommand()->dropTable("{{%$table}}")->execute();
+            }
+        }
+    };
+    $dropTables();
+
+    try {
+        foreach (['users', 'commerce_variants'] as $table) {
+            $db->createCommand()->createTable("{{%$table}}", ['id' => 'pk'])->execute();
+        }
+
+        $db->createCommand()->createTable('{{%commerce_stores}}', ['id' => 'pk', 'primary' => 'boolean NOT NULL'])->execute();
+        $db->createCommand()->createTable('{{%commerce_site_stores}}', ['siteId' => 'integer', 'storeId' => 'integer'])->execute();
+        $db->createCommand()->createTable('{{%backinstock_records}}', [
+            'id' => 'pk',
+            'email' => "string(255) NOT NULL DEFAULT ''",
+            'variantId' => 'integer',
+            'siteId' => 'integer',
+            'locale' => 'string(12)',
+            'options' => 'text',
+            'isNotified' => 'boolean',
+            'pendingKey' => 'char(64)',
+            'dateCreated' => 'datetime NOT NULL',
+            'dateUpdated' => 'datetime NOT NULL',
+            'uid' => 'char(36)',
+        ])->execute();
+        $db->createCommand()->insert('{{%commerce_stores}}', ['id' => 5, 'primary' => true])->execute();
+        $db->createCommand()->insert('{{%commerce_stores}}', ['id' => 7, 'primary' => false])->execute();
+
+        // Site 4 was deleted: Commerce removes its store mapping straight away, but the soft-deleted site keeps
+        // its requests until garbage collection removes the site.
+        $db->createCommand()->insert('{{%commerce_site_stores}}', ['siteId' => 3, 'storeId' => 7])->execute();
+
+        $now = '2024-01-01 00:00:00';
+        $rows = [
+            'live' => ['live@example.test', 3, false],
+            'deleted-waiting' => ['waiting@example.test', 4, false],
+            'deleted-notified' => ['done@example.test', 4, true],
+        ];
+
+        foreach ($rows as [$email, $siteId, $isNotified]) {
+            $db->createCommand()->insert('{{%backinstock_records}}', [
+                'email' => $email,
+                'variantId' => 11,
+                'siteId' => $siteId,
+                'locale' => 'en-US',
+                'isNotified' => $isNotified,
+                'pendingKey' => $isNotified ? null : Log::createPendingKey($email, 11, $siteId, 'en-US'),
+                'dateCreated' => $now,
+                'dateUpdated' => $now,
+                'uid' => StringHelper::UUID(),
+            ])->execute();
+        }
+
+        (new m261005_000000_subscription_lifecycle(['db' => $db]))->safeUp();
+        (new m261005_010000_canonical_active_identity(['db' => $db]))->safeUp();
+
+        $migrated = (new Query())->from('{{%backinstock_records}}')->orderBy(['id' => SORT_ASC])->all($db);
+
+        expect($migrated[0]['state'])->toBe(SubscriptionModel::STATE_ACTIVE)
+            ->and((int)$migrated[0]['storeId'])->toBe(7)
+            ->and($migrated[0]['activeKey'])->toBe(SubscriptionModel::createActiveKey('live@example.test', 11, 3, 7, 'en-US'))
+            ->and($migrated[1]['state'])->toBe(SubscriptionModel::STATE_CANCELLED)
+            ->and($migrated[1]['cancelSource'])->toBe('upgrade')
+            ->and(substr($migrated[1]['cancelledAt'], 0, 10))->toBe('2024-01-01')
+            ->and($migrated[1]['activeKey'])->toBeNull()
+            ->and((int)$migrated[1]['storeId'])->toBe(5)
+            ->and($migrated[2]['state'])->toBe(SubscriptionModel::STATE_NOTIFIED)
+            ->and(substr($migrated[2]['notifiedAt'], 0, 10))->toBe('2024-01-01')
+            ->and((int)$migrated[2]['storeId'])->toBe(5);
+    } finally {
+        $dropTables();
+        $db->close();
+
+        if ($originalPolicy === null) {
+            $projectConfig->remove($policyPath);
+        }
+
+        $projectConfig->remove($emailTemplatePath);
+        $projectConfig->remove($confirmationTemplatePath);
+    }
+});
+
 it('erases a person from every subscription while keeping run history', function() {
     $settings = BackInStock::$plugin->getSettings();
     $settings->notificationPolicy = Settings::NOTIFICATION_POLICY_ALL;

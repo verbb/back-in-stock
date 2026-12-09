@@ -139,12 +139,23 @@ class m261005_000000_subscription_lifecycle extends Migration
             ->from('{{%backinstock_records}}')
             ->all($this->db);
 
+        $fallbackStoreId = null;
+
         foreach ($subscriptions as $subscription) {
             $storeId = (new \craft\db\Query())
                 ->select('storeId')
                 ->from('{{%commerce_site_stores}}')
                 ->where(['siteId' => $subscription['siteId']])
                 ->scalar($this->db);
+
+            // Deleting a site removes its Commerce store mapping straight away, but its requests stay until garbage
+            // collection removes the soft-deleted site. Those rows can never be sent, so they're filed under the
+            // primary store to satisfy the required store, and cascade away with the site as before.
+            $hasSiteStore = (bool)$storeId;
+
+            if (!$hasSiteStore) {
+                $storeId = $fallbackStoreId ??= $this->_getPrimaryStoreId();
+            }
 
             if (!$storeId) {
                 throw new \RuntimeException("Unable to resolve the Commerce store for Back in Stock subscription {$subscription['id']}.");
@@ -154,7 +165,7 @@ class m261005_000000_subscription_lifecycle extends Migration
             // so nobody loses a request or history to rules that didn't exist when it was made.
             $email = (string)$subscription['email'];
             $isNotified = (bool)$subscription['isNotified'];
-            $isDeliverable = Log::normalizeRecipient($email) !== '';
+            $isDeliverable = $hasSiteStore && Log::normalizeRecipient($email) !== '';
             $isWaiting = !$isNotified && $isDeliverable;
 
             // Legacy rows with no usable address could never be sent, and would all share one active key.
@@ -173,6 +184,17 @@ class m261005_000000_subscription_lifecycle extends Migration
 
         $this->alterColumn('{{%backinstock_records}}', 'recipientKey', $this->char(64)->notNull());
         $this->alterColumn('{{%backinstock_records}}', 'storeId', $this->integer()->notNull());
+    }
+
+    private function _getPrimaryStoreId(): ?int
+    {
+        $storeId = (new \craft\db\Query())
+            ->select('id')
+            ->from('{{%commerce_stores}}')
+            ->orderBy(['primary' => SORT_DESC, 'id' => SORT_ASC])
+            ->scalar($this->db);
+
+        return $storeId ? (int)$storeId : null;
     }
 
     private function _addForeignKeyIfMissing(string $table, array $columns, string $refTable, string $delete): void
