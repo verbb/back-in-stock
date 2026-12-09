@@ -160,7 +160,7 @@ The number of days a waiting request can remain without a successful availabilit
 
 **Type:** `int` · **Default:** `90`
 
-The number of days notified, cancelled, and expired requests remain visible under **Products** before they are removed. Pending and waiting requests are unaffected. Requests completed before upgrading to 4.2 count from the upgrade. Use `0` to retain completed history indefinitely.
+The number of days notified, cancelled, and expired requests remain visible under **Products** before they are removed. Requests from a restock that is still in progress are kept until the variant becomes unavailable again, so notification counts stay accurate. Pending and waiting requests are unaffected. Requests completed before upgrading to 4.2 count from the upgrade. Use `0` to retain completed history indefinitely.
 :::
 
 ### Email

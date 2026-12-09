@@ -6,6 +6,7 @@ use verbb\backinstock\models\DeliveryAttempt as DeliveryAttemptModel;
 use verbb\backinstock\models\Subscription as SubscriptionModel;
 use verbb\backinstock\queue\jobs\SendSubscriptionMessage;
 use verbb\backinstock\records\DeliveryAttempt;
+use verbb\backinstock\records\RestockRun;
 use verbb\backinstock\records\Subscription;
 
 use Craft;
@@ -299,10 +300,17 @@ class Subscriptions extends Component
 
         $cutoff = (new DateTime())->modify("-{$settings->historyRetention} days");
 
+        // Deleting a subscription cascades its delivery attempts, which an open run counts to know who it already
+        // selected, so history waits until the restock it belongs to has ended.
+        $openRunSubscriptionIds = DeliveryAttempt::find()
+            ->select('subscriptionId')
+            ->where(['runId' => RestockRun::find()->select('id')->where(['not', ['availabilityKey' => null]])]);
+
         return Subscription::deleteAll([
             'and',
             ['state' => [SubscriptionModel::STATE_NOTIFIED, SubscriptionModel::STATE_CANCELLED, SubscriptionModel::STATE_EXPIRED]],
             ['<', 'dateUpdated', Db::prepareDateForDb($cutoff)],
+            ['not in', 'id', $openRunSubscriptionIds],
         ]);
     }
 

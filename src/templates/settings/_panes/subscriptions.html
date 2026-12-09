@@ -52,7 +52,7 @@
 
 {{ forms.textField({
     label: 'Completed History Retention (days)' | t('craft-commerce-back-in-stock'),
-    instructions: 'During reconciliation, remove notified, cancelled and expired requests after this many days. This does not affect requests that are still waiting or awaiting verification. Use 0 to retain completed history indefinitely.' | t('craft-commerce-back-in-stock'),
+    instructions: 'During reconciliation, remove notified, cancelled and expired requests after this many days. Requests from a restock that is still in progress are kept until it ends. This does not affect requests that are still waiting or awaiting verification. Use 0 to retain completed history indefinitely.' | t('craft-commerce-back-in-stock'),
     name: 'historyRetention',
     value: settings.historyRetention,
     type: 'number',
