@@ -23,6 +23,7 @@ use yii\db\ActiveQuery;
 use yii\db\IntegrityException;
 
 use craft\commerce\elements\Variant;
+use craft\commerce\Plugin as Commerce;
 
 class Availability extends Component
 {
@@ -111,11 +112,34 @@ class Availability extends Component
             ->groupBy(['variantId', 'siteId'])
             ->asArray()
             ->all();
+        $openRuns = RestockRun::find()
+            ->select(['variantId', 'storeId'])
+            ->where(['not', ['availabilityKey' => null]])
+            ->asArray()
+            ->all();
+        $stores = Commerce::getInstance()->getStores();
+        $targets = [];
+
+        foreach ($subscriptions as $subscription) {
+            $targets[$subscription['variantId'] . ':' . $subscription['siteId']] = [(int)$subscription['variantId'], (int)$subscription['siteId']];
+        }
+
+        // A run with nobody left waiting still has to close when its store sells out, as on the inventory event path.
+        foreach ($openRuns as $openRun) {
+            $store = $stores->getStoreById((int)$openRun['storeId']);
+
+            if ($store) {
+                foreach ($stores->getAllSitesForStore($store) as $site) {
+                    $targets[$openRun['variantId'] . ':' . $site->id] = [(int)$openRun['variantId'], (int)$site->id];
+                }
+            }
+        }
+
         $evaluated = 0;
         $runs = 0;
 
-        foreach ($subscriptions as $subscription) {
-            $run = $this->evaluate((int)$subscription['variantId'], (int)$subscription['siteId']);
+        foreach ($targets as [$variantId, $siteId]) {
+            $run = $this->evaluate($variantId, $siteId);
             $evaluated++;
             $runs += (int)($run !== null);
         }

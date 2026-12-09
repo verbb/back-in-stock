@@ -10,6 +10,7 @@
 - Fixed completed-history retention removing delivery records that a restock still in progress relies on, which could notify more customers than there was stock for.
 - Fixed later batches of a back-in-stock notification still being sent after the product sold out and came back into stock, beyond the stock-matched limit.
 - Fixed customers who confirm their notification request after the product is back in stock not being notified until the next stock change.
+- Fixed the `reconcile` command not closing a restock nobody was still waiting on after a missed sell-out, which could stop new subscribers being notified when the variant came back in stock.
 
 ## 4.2.3 - 2026-12-02
 
