@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Improved the performance of sending back-in-stock notifications for large restocks, which recounted every delivery attempt in the notification after each email.
+
 ### Fixed
 - Fixed notification requests failing when a template passes an empty `options` hash through `json_encode`.
 - Fixed the “Cancel subscription” and “Erase subscriber data” actions on a variant’s Subscriptions tab not opening their confirmation dialog.

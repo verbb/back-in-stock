@@ -183,3 +183,54 @@ it('offers only each waiting subscriber’s latest failed send for retry without
     expect($retryableCount)->toBe(2)
         ->and($countLoaded)->toBe(0);
 });
+
+it('counts each subscriber’s latest outcome without loading every attempt in the run on each send', function() {
+    BackInStock::$plugin->getSettings()->maximumAttempts = 2;
+    $variant = $this->createVariant();
+    $subscriptions = [];
+
+    foreach (['retry-pending', 'sent', 'retry-sent', 'retry-failed', 'cancelled', 'waiting', 'unconfirmed'] as $name) {
+        $subscriptions[$name] = $this->createSubscription($variant, "counts-$name@example.test");
+    }
+
+    Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 1);
+    $run = BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+    $attemptFor = fn(string $name, int $number = 1) => (int)DeliveryAttempt::find()
+        ->select('id')
+        ->where(['runId' => $run->id, 'subscriptionId' => $subscriptions[$name]->id, 'attemptNumber' => $number])
+        ->scalar();
+
+    deliverWithMailResult($attemptFor('retry-pending'), false);
+    deliverWithMailResult($attemptFor('sent'), true);
+    deliverWithMailResult($attemptFor('retry-sent'), false);
+    deliverWithMailResult($attemptFor('retry-sent', 2), true);
+    deliverWithMailResult($attemptFor('retry-failed'), false);
+    deliverWithMailResult($attemptFor('retry-failed', 2), false);
+    BackInStock::$plugin->getSubscriptions()->cancel($subscriptions['cancelled']);
+    DeliveryAttempt::updateAll(['status' => DeliveryAttemptModel::STATUS_UNKNOWN], ['id' => $attemptFor('unconfirmed')]);
+
+    // The counters must not need every attempt of the run in PHP, as a large run sends once per subscriber.
+    $loaded = 0;
+    $countLoaded = function() use (&$loaded): void {
+        $loaded++;
+    };
+    Event::on(DeliveryAttempt::class, DeliveryAttempt::EVENT_AFTER_FIND, $countLoaded);
+
+    try {
+        deliverWithMailResult($attemptFor('cancelled'), true);
+    } finally {
+        Event::off(DeliveryAttempt::class, DeliveryAttempt::EVENT_AFTER_FIND, $countLoaded);
+    }
+
+    $run->refresh();
+
+    // Earlier attempts of a retried subscriber don't count, and pending attempts aren't an outcome yet.
+    expect((int)DeliveryAttempt::find()->where(['runId' => $run->id])->count())->toBe(10)
+        ->and($run->sentCount)->toBe(2)
+        ->and($run->failedCount)->toBe(1)
+        ->and($run->cancelledCount)->toBe(1)
+        ->and($run->unknownCount)->toBe(1)
+        ->and($run->nextBatchAt)->not->toBeNull()
+        // Only the attempt being delivered is loaded.
+        ->and($loaded)->toBe(1);
+});

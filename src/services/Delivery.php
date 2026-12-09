@@ -292,25 +292,27 @@ class Delivery extends Component
             ->orderBy(['attempts.subscriptionId' => SORT_ASC]);
     }
 
-    private function _latestAttempts(RestockRun $run): array
-    {
-        $latest = [];
-
-        foreach (DeliveryAttempt::find()->where(['runId' => $run->id])->orderBy(['subscriptionId' => SORT_ASC, 'attemptNumber' => SORT_DESC])->all() as $attempt) {
-            $latest[$attempt->subscriptionId] ??= $attempt;
-        }
-
-        return $latest;
-    }
-
     private function _refreshRun(RestockRun $run): void
     {
-        $outcomes = array_map(fn(DeliveryAttempt $attempt) => $attempt->status, $this->_latestAttempts($run));
+        // This runs after every send, so count each subscriber's latest attempt in the database rather than loading
+        // the whole run each time. The unique attempt number gives exactly one latest attempt per subscriber.
+        $latestAttemptNumbers = (new Query())
+            ->select(['subscriptionId', 'attemptNumber' => new Expression('MAX([[attemptNumber]])')])
+            ->from(DeliveryAttempt::tableName())
+            ->where(['runId' => $run->id])
+            ->groupBy(['subscriptionId']);
+        $outcomes = (new Query())
+            ->select(['attempts.status', 'count' => new Expression('COUNT(*)')])
+            ->from(['attempts' => DeliveryAttempt::tableName()])
+            ->innerJoin(['latest' => $latestAttemptNumbers], '[[latest.subscriptionId]] = [[attempts.subscriptionId]] AND [[latest.attemptNumber]] = [[attempts.attemptNumber]]')
+            ->where(['attempts.runId' => $run->id])
+            ->groupBy(['attempts.status'])
+            ->pairs();
 
-        $run->sentCount = count(array_filter($outcomes, fn(string $status) => $status === DeliveryAttemptModel::STATUS_SENT));
-        $run->failedCount = count(array_filter($outcomes, fn(string $status) => $status === DeliveryAttemptModel::STATUS_FAILED));
-        $run->cancelledCount = count(array_filter($outcomes, fn(string $status) => $status === DeliveryAttemptModel::STATUS_CANCELLED));
-        $run->unknownCount = count(array_filter($outcomes, fn(string $status) => $status === DeliveryAttemptModel::STATUS_UNKNOWN));
+        $run->sentCount = (int)($outcomes[DeliveryAttemptModel::STATUS_SENT] ?? 0);
+        $run->failedCount = (int)($outcomes[DeliveryAttemptModel::STATUS_FAILED] ?? 0);
+        $run->cancelledCount = (int)($outcomes[DeliveryAttemptModel::STATUS_CANCELLED] ?? 0);
+        $run->unknownCount = (int)($outcomes[DeliveryAttemptModel::STATUS_UNKNOWN] ?? 0);
         $run->nextBatchAt = DeliveryAttempt::find()
             ->select('dueAt')
             ->where(['runId' => $run->id, 'status' => DeliveryAttemptModel::STATUS_PENDING])
