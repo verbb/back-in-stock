@@ -37,6 +37,7 @@
 - Fixed the In Stock value in Products and on a variant’s page showing one store’s stock on multi-store installs. It now shows each store’s stock where people are waiting, labelled by store.
 - Fixed retrying failed sends on a notification that had already finished changing its “Finished” time to when the retry ran.
 - Fixed Activity showing a confirmation request as “Customer subscribed” once it was confirmed, expired or cancelled.
+- Fixed a notification’s page saying its delivery attempts hadn’t been created yet after Completed History Retention removed its recipients.
 
 ## 4.2.3 - 2026-12-02
 

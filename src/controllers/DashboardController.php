@@ -414,6 +414,7 @@ class DashboardController extends Controller
             'canManageNotifications' => Craft::$app->getUser()->checkPermission(BackInStock::PERMISSION_MANAGE_NOTIFICATIONS),
             'retryableCount' => BackInStock::$plugin->getDelivery()->getRetryableAttemptCount($run),
             'needsReview' => BackInStock::$plugin->getDelivery()->needsReview($run),
+            'removedCount' => $this->_removedRecipientCount($run),
         ]);
     }
 
@@ -1182,6 +1183,18 @@ class DashboardController extends Controller
         }
 
         return ['title' => $run->status === 'closed' ? 'Notification sending stopped' : 'Waiting for available stock', 'state' => 'closed'];
+    }
+
+    /**
+     * Deleting a subscription (normally by Completed History Retention) also deletes its delivery attempts, while the
+     * notification keeps its counts. Each selected subscriber has one first attempt, so the difference is how many
+     * selected subscribers' details are gone.
+     */
+    private function _removedRecipientCount(RestockRun $run): int
+    {
+        $remaining = (int)DeliveryAttempt::find()->where(['runId' => $run->id, 'attemptNumber' => 1])->count();
+
+        return max(0, (int)$run->selectedCount - $remaining);
     }
 
     private function _decorateSubscriptions(array $subscriptions): array

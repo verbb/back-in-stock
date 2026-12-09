@@ -113,6 +113,11 @@
         ? '1 selected subscriber' | t('craft-commerce-back-in-stock')
         : '{count} selected subscribers' | t('craft-commerce-back-in-stock', {count: record.selectedCount | number}) %}
     {% set attemptsDescription = '{attempts} for {subscribers}.' | t('craft-commerce-back-in-stock', {attempts: attemptCountDescription, subscribers: selectedCountDescription}) %}
+    {# Retention can remove recipients' delivery attempts while the notification keeps its counts. #}
+    {% if removedCount ?? 0 %}
+        {% set removedDescription = '{count, plural, =1{Delivery details for # selected subscriber were removed with their subscription.} other{Delivery details for # selected subscribers were removed with their subscriptions.}}' | t('craft-commerce-back-in-stock', {count: removedCount}) %}
+        {% set attemptsDescription = attemptTotal ? attemptsDescription ~ ' ' ~ removedDescription : removedDescription %}
+    {% endif %}
     {% set columnCount = hasRetries ? 4 : 3 %}
     <div class="bis-page">
         <div class="bis-page-intro">
@@ -183,7 +188,7 @@
                     } only %}
                 {% endif %}
                 {% else %}
-                    <p class="zilch small">{{ record.selectedCount == 0 ? 'No subscriptions were selected for this restock, so there was nothing to deliver.' | t('craft-commerce-back-in-stock') : 'Delivery attempts have not been created for this notification yet.' | t('craft-commerce-back-in-stock') }}</p>
+                    <p class="zilch small">{{ record.selectedCount == 0 ? 'No subscriptions were selected for this restock, so there was nothing to deliver.' | t('craft-commerce-back-in-stock') : 'Completed History Retention removes delivery details along with notified, cancelled and expired subscriptions.' | t('craft-commerce-back-in-stock') }}</p>
                 {% endif %}
             </div>
         </section>

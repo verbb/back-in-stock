@@ -35,7 +35,7 @@ Each variant's **Activity** tab lists its restock notifications alongside its su
 
 ![The Activity tab for an exact variant, showing subscription changes and notification outcomes in chronological order.](../../screenshots/product-activity.png)
 
-A notification's page shows how many subscribers were waiting, how many were selected, and the latest result for each recipient, with timestamps and any recorded error beneath the relevant attempt. Its details include the **Notification Recipients** setting that applied and the stock found at the last check, and the summary explains how many subscribers that stock allowed. This answers the usual questions after a restock, such as why some customers were notified and others are still waiting.
+A notification's page shows how many subscribers were waiting, how many were selected, and the latest result for each recipient, with timestamps and any recorded error beneath the relevant attempt. Its details include the **Notification Recipients** setting that applied and the stock found at the last check, and the summary explains how many subscribers that stock allowed. This answers the usual questions after a restock, such as why some customers were notified and others are still waiting. Once [**Completed History Retention**](docs:get-started/configuration#historyretention) removes a notification's notified, cancelled and expired subscriptions, their delivery attempts go with them. The notification keeps its counts, and its page says how many recipients' details were removed.
 
 ## Finding Notifications That Need Review
 
