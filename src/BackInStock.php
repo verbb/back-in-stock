@@ -2,7 +2,10 @@
 namespace verbb\backinstock;
 
 use verbb\backinstock\base\PluginTrait;
+use verbb\backinstock\events\SubscriptionStateEvent;
 use verbb\backinstock\models\Settings;
+use verbb\backinstock\models\Subscription as SubscriptionModel;
+use verbb\backinstock\services\Subscriptions;
 use verbb\backinstock\variables\BackInStockVariable;
 
 use Craft;
@@ -182,6 +185,20 @@ class BackInStock extends Plugin
             $this->getDelivery()->recoverStalled();
             $this->getSubscriptions()->expireStale();
             $this->getSubscriptions()->purgeHistory();
+        });
+
+        // A restock while a request waited for verification was evaluated before that subscriber counted, and nothing
+        // looks at the variant again until its stock changes, so a newly confirmed request needs its own evaluation.
+        Event::on(Subscriptions::class, Subscriptions::EVENT_AFTER_CHANGE_SUBSCRIPTION_STATE, function(SubscriptionStateEvent $event) {
+            if ($event->newState !== SubscriptionModel::STATE_ACTIVE) {
+                return;
+            }
+
+            $variant = $this->getService()->getLiveVariant($event->subscription->variantId, $event->subscription->siteId);
+
+            if ($variant) {
+                $this->getService()->queueVariantEvaluation($variant);
+            }
         });
     }
 
