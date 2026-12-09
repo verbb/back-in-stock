@@ -30,6 +30,7 @@
 - Fixed the deprecated `Service::sendMail()` and `SendEmailNotification` job throwing an error when the Notification Email Template setting is empty. They now fall back to the bundled template, as in 4.1.
 - Fixed an error when calling the deprecated `Logs::getAllLogs()` method.
 - Fixed the deprecated `findInterestedEmails()` method only checking the oldest waiting subscriber’s site, so customers waiting on other sites or stores weren’t notified.
+- Fixed rate-limited notification requests from a normal form showing an error page instead of returning to the page with an error message.
 
 ## 4.2.3 - 2026-12-02
 

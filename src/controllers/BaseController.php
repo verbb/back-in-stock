@@ -16,6 +16,7 @@ use craft\web\Controller;
 use craft\web\View;
 
 use yii\web\Response;
+use yii\web\TooManyRequestsHttpException;
 
 use craft\commerce\elements\Variant;
 
@@ -55,7 +56,20 @@ class BaseController extends Controller
         $log->locale = Craft::$app->language;
         $log->siteId = Craft::$app->getSites()->getCurrentSite()->id;
 
-        BackInStock::$plugin->getService()->enforceRegistrationRateLimit($log->getEmail());
+        try {
+            BackInStock::$plugin->getService()->enforceRegistrationRateLimit($log->getEmail());
+        } catch (TooManyRequestsHttpException $e) {
+            // JSON clients keep the 429 error response. A form post returns to its page with the message in the error
+            // flash, like a validation failure, while keeping the 429 status and Retry-After header.
+            if ($this->request->getAcceptsJson()) {
+                throw $e;
+            }
+
+            $this->response->setStatusCode($e->statusCode);
+            $session->setError($e->getMessage());
+
+            return null;
+        }
 
         $wasSaved = BackInStock::$plugin->getLogs()->saveLog($log);
 
