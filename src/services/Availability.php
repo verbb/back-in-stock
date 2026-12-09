@@ -48,12 +48,10 @@ class Availability extends Component
         $now = Db::prepareDateForDb(new DateTime());
 
         if (!BackInStock::$plugin->getService()->isVariantInStock($variant)) {
-            RestockRun::updateAll([
-                'status' => RestockRunModel::STATUS_CLOSED,
-                'availabilityKey' => null,
-                'closedAt' => $now,
-                'lastEvaluatedAt' => $now,
-            ], ['availabilityKey' => $availabilityKey]);
+            foreach (RestockRun::find()->where(['availabilityKey' => $availabilityKey])->all() as $run) {
+                $run->lastEvaluatedAt = $now;
+                BackInStock::$plugin->getDelivery()->closeSoldOutRun($run);
+            }
 
             return null;
         }

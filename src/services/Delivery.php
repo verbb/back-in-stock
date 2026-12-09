@@ -78,17 +78,7 @@ class Delivery extends Component
 
         if (!BackInStock::$plugin->getService()->isVariantInStock($variant)) {
             $this->_complete($attempt, DeliveryAttemptModel::STATUS_CANCELLED, 'stock-unavailable', 'The variant was no longer available before delivery.');
-            DeliveryAttempt::updateAll([
-                'status' => DeliveryAttemptModel::STATUS_CANCELLED,
-                'completedAt' => $now,
-                'errorCode' => 'stock-unavailable',
-                'errorMessage' => 'The variant was no longer available before delivery.',
-            ], ['runId' => $run->id, 'status' => DeliveryAttemptModel::STATUS_PENDING]);
-            $run->status = RestockRunModel::STATUS_CLOSED;
-            $run->availabilityKey = null;
-            $run->closedAt = $now;
-            $run->save(false);
-            $this->_refreshRun($run);
+            $this->closeSoldOutRun($run);
             $this->_triggerAfterComplete($attempt, $run, $subscription);
 
             return;
@@ -116,6 +106,27 @@ class Delivery extends Component
         if ($result['status'] === DeliveryAttemptModel::STATUS_SENT && $settings->purgeRequests) {
             BackInStock::$plugin->getSubscriptions()->scrubRecipient($subscription);
         }
+    }
+
+    /**
+     * Ends a restock whose variant sold out. Sends it hasn't made yet are cancelled, or a later restock would deliver
+     * them on top of its own selection.
+     */
+    public function closeSoldOutRun(RestockRun $run): void
+    {
+        $now = Db::prepareDateForDb(new DateTime());
+
+        DeliveryAttempt::updateAll([
+            'status' => DeliveryAttemptModel::STATUS_CANCELLED,
+            'completedAt' => $now,
+            'errorCode' => 'stock-unavailable',
+            'errorMessage' => 'The variant was no longer available before delivery.',
+        ], ['runId' => $run->id, 'status' => DeliveryAttemptModel::STATUS_PENDING]);
+        $run->status = RestockRunModel::STATUS_CLOSED;
+        $run->availabilityKey = null;
+        $run->closedAt = $now;
+        $run->save(false);
+        $this->_refreshRun($run);
     }
 
     /**
