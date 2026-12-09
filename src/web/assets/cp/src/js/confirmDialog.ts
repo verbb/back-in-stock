@@ -51,6 +51,7 @@ export function confirmAction(options: ConfirmOptions): Promise<boolean> {
             resolve(confirmed);
         }, { once: true });
 
-        void dialog.show();
+        // Lit renders the dialog's shadow DOM after this task, and show() needs it, so wait for the first render.
+        void dialog.updateComplete.then(() => dialog.show());
     });
 }

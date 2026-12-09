@@ -4,6 +4,7 @@
 
 ### Fixed
 - Fixed notification requests failing when a template passes an empty `options` hash through `json_encode`.
+- Fixed the “Cancel subscription” and “Erase subscriber data” actions on a variant’s Subscriptions tab not opening their confirmation dialog.
 
 ## 4.2.3 - 2026-12-02
 
