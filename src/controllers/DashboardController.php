@@ -894,7 +894,15 @@ class DashboardController extends Controller
 
     private function _activityData(int $page, int $pageSize, int $variantId = 0, ?string $type = null, bool $attention = false): array
     {
-        $subscriptionQuery = Subscription::find()->orderBy(['dateUpdated' => SORT_DESC]);
+        // Each subscription becomes one entry per timestamp below, so the newest page*pageSize events can only come from
+        // the page*pageSize subscriptions with the newest event. dateUpdated can't stand in for that, because saves that
+        // add no event (erasing subscriber data, resending a verification link) also move it. COALESCE keeps GREATEST
+        // portable, as MySQL returns NULL when any argument is NULL.
+        $latestEvent = 'GREATEST([[dateCreated]], ' . implode(', ', array_map(
+            fn(string $timestamp) => "COALESCE([[{$timestamp}]], [[dateCreated]])",
+            ['verifiedAt', 'notifiedAt', 'cancelledAt', 'expiredAt'],
+        )) . ')';
+        $subscriptionQuery = Subscription::find()->orderBy([new Expression("{$latestEvent} DESC"), 'id' => SORT_DESC]);
         $runQuery = RestockRun::find()->orderBy(['openedAt' => SORT_DESC]);
 
         if ($variantId) {
