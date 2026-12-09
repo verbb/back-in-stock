@@ -23,6 +23,7 @@
 - Fixed notification emails queued before upgrading to 4.2 being sent again after the upgrade, or being sent to cancelled and expired subscriptions.
 - Fixed parallel queue workers occasionally notifying more customers than the stock-matched limit allows.
 - Fixed emails sent from a custom or bundled email template showing another site’s name and URL when the queue handled several sites’ emails in one run.
+- Fixed email subjects not being translated into the customer’s language when sending from an email template, as they were in 4.1.
 
 ## 4.2.3 - 2026-12-02
 

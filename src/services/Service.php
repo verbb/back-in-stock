@@ -309,7 +309,10 @@ class Service extends Component
                         return ['status' => 'failed', 'code' => 'template-missing', 'message' => "Email template does not exist at $renderedTemplate."];
                     }
 
-                    $renderedSubject = BackInStock::$plugin->getTemplates()->renderSandboxedString((string)$subject, $variables);
+                    // As in 4.1, the saved subject is a translation key, so site translation files can localise it. The
+                    // subscriber's language is already current.
+                    $translatedSubject = Craft::t('craft-commerce-back-in-stock', (string)$subject, ['variant' => $variant]);
+                    $renderedSubject = BackInStock::$plugin->getTemplates()->renderSandboxedString($translatedSubject, $variables);
                     $variables['subject'] = $renderedSubject;
                     $message = new Message();
                     $message->setSubject($renderedSubject);
