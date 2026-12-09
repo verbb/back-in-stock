@@ -21,6 +21,7 @@
 - Fixed a notification’s detail page failing to load for very large restocks, by paging its delivery attempts.
 - Fixed notification emails queued before upgrading to 4.2 being sent again after the upgrade, or being sent to cancelled and expired subscriptions.
 - Fixed parallel queue workers occasionally notifying more customers than the stock-matched limit allows.
+- Fixed emails sent from a custom or bundled email template showing another site’s name and URL when the queue handled several sites’ emails in one run.
 
 ## 4.2.3 - 2026-12-02
 

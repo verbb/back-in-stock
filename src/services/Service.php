@@ -23,6 +23,7 @@ use craft\helpers\Template;
 use craft\helpers\UrlHelper;
 use craft\mail\Message;
 use craft\models\Site;
+use craft\web\twig\Environment;
 
 use yii\base\InvalidConfigException;
 use yii\web\TooManyRequestsHttpException;
@@ -295,11 +296,13 @@ class Service extends Component
                 $sites = Craft::$app->getSites();
                 $originalSite = $sites->getCurrentSite();
                 $originalLanguage = Craft::$app->language;
+                $originalTwig = null;
 
                 try {
                     $sites->setCurrentSite($site);
                     Craft::$app->language = $subscription->locale ?: $site->language;
                     $view->setTemplateMode(str_contains($templatePath, 'craft-commerce-back-in-stock/emails') ? $view::TEMPLATE_MODE_CP : $view::TEMPLATE_MODE_SITE);
+                    $originalTwig = $this->_useSiteTwig($site, $originalSite);
                     $renderedTemplate = BackInStock::$plugin->getTemplates()->renderSandboxedString($templatePath, $variables);
 
                     if (!$view->doesTemplateExist($renderedTemplate)) {
@@ -312,6 +315,11 @@ class Service extends Component
                     $message->setSubject($renderedSubject);
                     $message->setHtmlBody($view->renderTemplate($renderedTemplate, $variables));
                 } finally {
+                    // setTwig() applies to the current template mode, so Twig goes back before the template mode does.
+                    if ($originalTwig) {
+                        $view->setTwig($originalTwig);
+                    }
+
                     $view->setTemplateMode($oldTemplateMode);
                     $sites->setCurrentSite($originalSite);
                     Craft::$app->language = $originalLanguage;
@@ -400,6 +408,7 @@ class Service extends Component
 
         $sites->setCurrentSite($site);
         Craft::$app->language = $log->locale ?: $site->language;
+        $originalTwig = null;
 
         try {
             if (str_contains((string)$templatePath, 'craft-commerce-back-in-stock/emails')) {
@@ -407,6 +416,8 @@ class Service extends Component
             } else {
                 $view->setTemplateMode($view::TEMPLATE_MODE_SITE);
             }
+
+            $originalTwig = $this->_useSiteTwig($site, $originalSite);
 
             // Make sure that the subject is correct for the preheader text.
             $subject = Craft::t('craft-commerce-back-in-stock', $subject, [
@@ -476,6 +487,11 @@ class Service extends Component
 
             return true;
         } finally {
+            // setTwig() applies to the current template mode, so Twig goes back before the template mode does.
+            if ($originalTwig) {
+                $view->setTwig($originalTwig);
+            }
+
             $view->setTemplateMode($oldTemplateMode);
             $sites->setCurrentSite($originalSite);
             Craft::$app->language = $originalLanguage;
@@ -553,6 +569,27 @@ class Service extends Component
         $fromName = $fromName ?: App::parseEnv($overrides['fromName'] ?? $mailSettings->fromName);
 
         return $fromEmail ? [$fromEmail => $fromName] : null;
+    }
+
+    /**
+     * Twig resolves globals such as `currentSite`, `siteName` and `siteUrl` once per environment, so rendering for
+     * another site in the same process (the web queue runner handles every site's jobs in one request) would reuse the
+     * first site's values, or leave this site's behind for the next email. Like Craft's own mailer, a site switch gets
+     * a fresh environment for the current template mode. Returns the environment to restore, if one was replaced.
+     */
+    private function _useSiteTwig(Site $site, Site $originalSite): ?Environment
+    {
+        $view = Craft::$app->getView();
+
+        // View::setTwig() arrived in Craft 5.6, and earlier releases keep the shared environment as before.
+        if ($site->id === $originalSite->id || !method_exists($view, 'setTwig')) {
+            return null;
+        }
+
+        $originalTwig = $view->getTwig();
+        $view->setTwig($view->createTwig());
+
+        return $originalTwig;
     }
 
     private function _messageNotAttempted(Throwable $exception): array
