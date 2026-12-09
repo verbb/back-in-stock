@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Fixed notification requests failing when a template passes an empty `options` hash through `json_encode`.
+
 ## 4.2.3 - 2026-12-02
 
 ### Fixed

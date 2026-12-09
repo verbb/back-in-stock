@@ -144,6 +144,11 @@ class Log extends Model
             return;
         }
 
+        // Templates pass `options | json_encode`, which gives `[]` for an empty hash and `null` for a missing value.
+        if (is_string($options) && in_array(trim($options), ['[]', 'null'], true)) {
+            return;
+        }
+
         if (!is_string($options) || strlen($options) > self::MAX_OPTIONS_BYTES || !str_starts_with(ltrim($options), '{')) {
             $this->_optionsError = Craft::t('craft-commerce-back-in-stock', 'Options must be a valid JSON object no larger than 8 KB.');
 
