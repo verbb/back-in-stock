@@ -13,6 +13,7 @@
 - Fixed the `reconcile` command not closing a restock nobody was still waiting on after a missed sell-out, which could stop new subscribers being notified when the variant came back in stock.
 - Fixed a product that sold out while disabled not starting a new restock when it came back, which could stop waiting customers being notified.
 - Fixed customers not being notified when a product is enabled or restored after its stock arrived while it was disabled or in the trash.
+- Fixed Back in Stock emails ignoring the sender set for a site under Craft’s email Site Overrides when no plugin sender is configured.
 
 ## 4.2.3 - 2026-12-02
 

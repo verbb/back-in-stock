@@ -22,6 +22,7 @@ use craft\helpers\Json;
 use craft\helpers\Template;
 use craft\helpers\UrlHelper;
 use craft\mail\Message;
+use craft\models\Site;
 
 use yii\base\InvalidConfigException;
 use yii\web\TooManyRequestsHttpException;
@@ -285,7 +286,6 @@ class Service extends Component
             'options' => is_string($subscription->options) ? Json::decodeIfJson($subscription->options) : $subscription->options,
             'cancelUrl' => BackInStock::$plugin->getSubscriptions()->getCancellationUrl($subscription),
         ];
-        $settings = BackInStock::$plugin->getSettings();
         $message = null;
 
         try {
@@ -332,8 +332,8 @@ class Service extends Component
             $message->language = $subscription->locale ?: $site->language;
             $message->setTo($subscription->email);
 
-            if ($settings->getFromEmail()) {
-                $message->setFrom([$settings->getFromEmail() => $settings->getFromName()]);
+            if ($sender = $this->_getSender($site)) {
+                $message->setFrom($sender);
             }
 
             $event = new SubscriptionMessageEvent([
@@ -441,11 +441,13 @@ class Service extends Component
                 return false;
             }
 
-            $settings = BackInStock::$plugin->getSettings();
-
             // Build the email.
             $newEmail = new Message();
-            $newEmail->setFrom([$settings->getFromEmail() => $settings->getFromName()]);
+
+            if ($sender = $this->_getSender($site)) {
+                $newEmail->setFrom($sender);
+            }
+
             $newEmail->setTo($log->email);
             $newEmail->setSubject($subject);
             $newEmail->setHtmlBody($view->renderTemplate($templatePath, $renderVariables));
@@ -527,6 +529,30 @@ class Service extends Component
     {
         return Subscription::find()->where(['variantId' => $variantId, 'state' => SubscriptionModel::STATE_ACTIVE])->exists()
             || RestockRun::find()->where(['variantId' => $variantId])->andWhere(['not', ['availabilityKey' => null]])->exists();
+    }
+
+    /**
+     * A sender set in the plugin wins. Without one, From stays empty so Craft's mailer applies its own sender, including
+     * any Site Override for the message's site. A plugin address or name set on its own is completed from that site's
+     * Craft sender, which the mailer can't do once a message already has a From.
+     */
+    private function _getSender(Site $site): ?array
+    {
+        $settings = BackInStock::$plugin->getSettings();
+        $fromEmail = App::parseEnv($settings->fromEmail);
+        $fromName = App::parseEnv($settings->fromName);
+
+        if (!$fromEmail && !$fromName) {
+            return null;
+        }
+
+        // Site Overrides live on Craft's mailer (Craft 5.6+). Anything they leave out comes from the global email settings.
+        $mailSettings = App::mailSettings();
+        $overrides = Craft::$app->getMailer()->siteOverrides[$site->uid] ?? [];
+        $fromEmail = $fromEmail ?: App::parseEnv($overrides['fromEmail'] ?? $mailSettings->fromEmail);
+        $fromName = $fromName ?: App::parseEnv($overrides['fromName'] ?? $mailSettings->fromName);
+
+        return $fromEmail ? [$fromEmail => $fromName] : null;
     }
 
     private function _messageNotAttempted(Throwable $exception): array
