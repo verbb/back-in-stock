@@ -124,10 +124,15 @@ class Delivery extends Component
             'errorCode' => 'stock-unavailable',
             'errorMessage' => 'The variant was no longer available before delivery.',
         ], ['runId' => $run->id, 'status' => DeliveryAttemptModel::STATUS_PENDING]);
-        $run->status = RestockRunModel::STATUS_CLOSED;
-        $run->availabilityKey = null;
-        $run->closedAt = $now;
-        $run->save(false);
+
+        // A retry can run after the notification has already closed, and closing it again would move its finish time.
+        if ($run->status !== RestockRunModel::STATUS_CLOSED) {
+            $run->status = RestockRunModel::STATUS_CLOSED;
+            $run->availabilityKey = null;
+            $run->closedAt = $now;
+            $run->save(false);
+        }
+
         $this->_refreshRun($run);
     }
 

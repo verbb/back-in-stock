@@ -3,6 +3,7 @@
 use verbb\backinstock\BackInStock;
 use verbb\backinstock\controllers\DashboardController;
 use verbb\backinstock\models\DeliveryAttempt as DeliveryAttemptModel;
+use verbb\backinstock\models\RestockRun as RestockRunModel;
 use verbb\backinstock\models\Settings;
 use verbb\backinstock\records\DeliveryAttempt;
 use verbb\backinstock\records\RestockRun;
@@ -233,4 +234,37 @@ it('counts each subscriber’s latest outcome without loading every attempt in t
         ->and($run->nextBatchAt)->not->toBeNull()
         // Only the attempt being delivered is loaded.
         ->and($loaded)->toBe(1);
+});
+
+it('keeps the finish time of a closed notification when a retry finds the variant sold out', function() {
+    $delivery = BackInStock::$plugin->getDelivery();
+    $availability = BackInStock::$plugin->getAvailability();
+    $variant = $this->createVariant();
+    $this->createSubscription($variant, 'review-closed@example.test');
+    Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 1);
+    $run = $availability->evaluate((int)$variant->id, (int)$variant->siteId);
+
+    deliverWithMailResult((int)latestAttempt($run)->id, false);
+
+    // The restock ends, then someone retries the failed send later.
+    Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 0);
+    $availability->evaluate((int)$variant->id, (int)$variant->siteId);
+    $closedAt = Db::prepareDateForDb((new DateTime())->modify('-1 hour'));
+    RestockRun::updateAll(['closedAt' => $closedAt], ['id' => $run->id]);
+    $run->refresh();
+
+    expect($run->status)->toBe(RestockRunModel::STATUS_CLOSED)
+        ->and($delivery->retryFailed($run))->toBe(1);
+
+    deliverWithMailResult((int)latestAttempt($run)->id, true);
+    $run->refresh();
+    $retry = latestAttempt($run);
+
+    expect($retry->status)->toBe(DeliveryAttemptModel::STATUS_CANCELLED)
+        ->and($retry->errorCode)->toBe('stock-unavailable')
+        ->and($run->status)->toBe(RestockRunModel::STATUS_CLOSED)
+        ->and($run->availabilityKey)->toBeNull()
+        ->and($run->closedAt)->toBe($closedAt)
+        ->and($run->cancelledCount)->toBe(1)
+        ->and($run->failedCount)->toBe(0);
 });
