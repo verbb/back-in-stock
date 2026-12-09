@@ -28,6 +28,7 @@ use yii\web\Response;
 
 use craft\commerce\elements\Product;
 use craft\commerce\elements\Variant;
+use craft\commerce\Plugin as Commerce;
 
 class DashboardController extends Controller
 {
@@ -115,6 +116,7 @@ class DashboardController extends Controller
         $data = $this->_productActivityData($demand, $search, $typeId, $sort, $page, $pageSize, $attention, $sortDirection);
         $dateFormat = Craft::$app->getFormattingLocale()->getDateTimeFormat('short', Locale::FORMAT_PHP);
         $reviewCounts = $this->_reviewCounts(array_column($data['products'], 'variantId'));
+        $stockLabels = $this->_stockLabels(array_column($data['products'], 'variant', 'variantId'));
         $tableData = [];
 
         foreach ($data['products'] as $product) {
@@ -142,7 +144,7 @@ class DashboardController extends Controller
                 ] : null,
                 'productType' => $commerceProduct?->getType()->name ?? '—',
                 'sku' => $variant?->sku ?: '—',
-                'stock' => $this->_stockLabel($variant),
+                'stock' => $stockLabels[$product['variantId']],
                 'waiting' => $product['activeCount'],
                 'latestRequest' => $latestRequest?->format($dateFormat) ?? '—',
             ];
@@ -457,7 +459,7 @@ class DashboardController extends Controller
         return $this->renderTemplate('craft-commerce-back-in-stock/product-detail', [
             'variantId' => $variantId,
             'variant' => $variant,
-            'stock' => $this->_stockLabel($variant),
+            'stock' => $this->_stockLabels([$variantId => $variant])[$variantId],
             'selectedTab' => $selectedTab,
             'state' => $state,
             'search' => $search,
@@ -857,6 +859,123 @@ class DashboardController extends Controller
         }
 
         return $stock === null ? Craft::t('craft-commerce-back-in-stock', 'Unlimited') : Craft::$app->getFormatter()->asInteger($stock);
+    }
+
+    /**
+     * Commerce keeps stock per store, so on multi-store installs each figure is labelled with its store, for the stores
+     * where people are waiting (or, once nobody is, where they asked or were notified). Each store's figure is read from
+     * the variant on one of that store's sites, as the restock check reads it. Single-store installs keep the plain figure.
+     */
+    private function _stockLabels(array $variantsById): array
+    {
+        $labels = array_map(fn(?Variant $variant) => $this->_stockLabel($variant), $variantsById);
+        $stores = Commerce::getInstance()->getStores();
+
+        if (!$variantsById || $stores->getAllStores()->count() < 2) {
+            return $labels;
+        }
+
+        $storeIdsByVariant = $this->_demandStoreIds(array_keys($variantsById));
+
+        foreach ($variantsById as $variantId => $variant) {
+            if (!isset($storeIdsByVariant[$variantId]) && $variant) {
+                $storeIdsByVariant[$variantId] = [$variant->getStore()->id];
+            }
+        }
+
+        // Load each store's copy of every variant that needs it with one query per store.
+        $variantIdsByStore = [];
+
+        foreach ($storeIdsByVariant as $variantId => $storeIds) {
+            foreach ($storeIds as $storeId) {
+                $variantIdsByStore[$storeId][] = $variantId;
+            }
+        }
+
+        $storeVariants = [];
+
+        foreach ($stores->getAllStores() as $store) {
+            $siteIds = $stores->getAllSitesForStore($store)->filter()->pluck('id')->all();
+
+            if (!isset($variantIdsByStore[$store->id]) || !$siteIds) {
+                continue;
+            }
+
+            $storeVariants[$store->id] = Variant::find()
+                ->id($variantIdsByStore[$store->id])
+                ->siteId($siteIds)
+                ->unique()
+                ->status(null)
+                ->indexBy('id')
+                ->all();
+        }
+
+        foreach ($storeIdsByVariant as $variantId => $storeIds) {
+            $storeLabels = [];
+
+            // Follow the stores' own order so a variant's stores always read the same way.
+            foreach ($stores->getAllStores() as $store) {
+                if (in_array($store->id, $storeIds, true)) {
+                    $storeLabels[] = Craft::t('craft-commerce-back-in-stock', '{store}: {stock}', [
+                        'store' => $store->getName(),
+                        'stock' => $this->_stockLabel($storeVariants[$store->id][$variantId] ?? null),
+                    ]);
+                }
+            }
+
+            if ($storeLabels) {
+                $labels[$variantId] = implode(', ', $storeLabels);
+            }
+        }
+
+        return $labels;
+    }
+
+    /**
+     * Returns the stores whose stock matters for each variant: those with waiting subscribers, else any store with
+     * subscriptions, else any store with notification history.
+     */
+    private function _demandStoreIds(array $variantIds): array
+    {
+        $rows = (new Query())
+            ->select([
+                'variantId',
+                'storeId',
+                'waiting' => new Expression('MAX(CASE WHEN [[state]] = :active THEN 1 ELSE 0 END)', [':active' => SubscriptionModel::STATE_ACTIVE]),
+            ])
+            ->from(Subscription::tableName())
+            ->where(['variantId' => $variantIds])
+            ->andWhere(['not', ['storeId' => null]])
+            ->groupBy(['variantId', 'storeId'])
+            ->all();
+        $waitingStoreIds = [];
+        $storeIds = [];
+
+        foreach ($rows as $row) {
+            $storeIds[(int)$row['variantId']][] = (int)$row['storeId'];
+
+            if ((int)$row['waiting']) {
+                $waitingStoreIds[(int)$row['variantId']][] = (int)$row['storeId'];
+            }
+        }
+
+        $storeIds = $waitingStoreIds + $storeIds;
+        $historyVariantIds = array_values(array_diff($variantIds, array_keys($storeIds)));
+
+        if ($historyVariantIds) {
+            $runs = (new Query())
+                ->select(['variantId', 'storeId'])
+                ->distinct()
+                ->from(RestockRun::tableName())
+                ->where(['variantId' => $historyVariantIds])
+                ->all();
+
+            foreach ($runs as $run) {
+                $storeIds[(int)$run['variantId']][] = (int)$run['storeId'];
+            }
+        }
+
+        return $storeIds;
     }
 
     private function _productRows(bool $activeOnly, int $offset, int $limit): array

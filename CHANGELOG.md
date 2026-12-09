@@ -34,6 +34,7 @@
 - Fixed the Overview review alert and the **Needs review** filters leaving out failed or unconfirmed emails recorded in the last 30 days when their notification opened earlier.
 - Fixed Recent activity and a variant’s Activity tab leaving out the newest events, or repeating events across pages, after subscriber data was erased or a verification email was re-sent.
 - Fixed the Back in Stock control panel pages showing product and variant titles from another site on multi-site installs, and the Product / Variant sort not matching the titles shown.
+- Fixed the In Stock value in Products and on a variant’s page showing one store’s stock on multi-store installs. It now shows each store’s stock where people are waiting, labelled by store.
 
 ## 4.2.3 - 2026-12-02
 

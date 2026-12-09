@@ -16,7 +16,7 @@ Beside the waiting list, **Recent activity** shows the latest subscriptions, ver
 
 **Products** lists every variant customers have subscribed to, with one row per variant. A product's sizes or colours each get their own row, so demand for **Natural / Small** and **Natural / Medium** stays separate instead of being added together. The list isn't a copy of your Commerce catalogue. A variant appears once someone subscribes to it, and stays while any of its subscriptions are kept.
 
-Rows are ordered by the number of people waiting, so the variants with the most demand are at the top. Each row also shows the variant's current stock, read from Commerce inventory or the configured [`stockFieldHandle`](docs:get-started/configuration#stockfieldhandle), so you can compare what's on hand with how many people want it.
+Rows are ordered by the number of people waiting, so the variants with the most demand are at the top. Each row also shows the variant's current stock, read from Commerce inventory or the configured [`stockFieldHandle`](docs:get-started/configuration#stockfieldhandle), so you can compare what's on hand with how many people want it. Commerce keeps stock separately for each store, so with more than one store, **Products** and each variant's details show the stock in every store where people are waiting, labelled with the store's name.
 
 ![The Products table with product type, SKU, waiting customer, and latest request columns.](../../screenshots/products.png)
 
