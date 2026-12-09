@@ -94,6 +94,25 @@ class Service extends Component
         return true;
     }
 
+    /**
+     * Enabling or restoring a product saves only the product, so stock that arrived while it wasn't live would
+     * otherwise wait for the next stock change before anyone is notified.
+     */
+    public function queueProductEvaluations(Product $product): bool
+    {
+        if (!$product->id || ElementHelper::isDraftOrRevision($product)) {
+            return false;
+        }
+
+        $queued = false;
+
+        foreach (Variant::find()->productId($product->id)->site('*')->unique()->status(null)->ids() as $variantId) {
+            $queued = $this->_queueDemandEvaluations((int)$variantId) || $queued;
+        }
+
+        return $queued;
+    }
+
     public function isVariantInStock(Variant $variant): bool
     {
         $settings = BackInStock::$plugin->getSettings();

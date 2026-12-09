@@ -24,6 +24,7 @@ use craft\services\UserPermissions;
 
 use yii\base\Event;
 
+use craft\commerce\elements\Product;
 use craft\commerce\elements\Variant;
 use craft\commerce\events\InventoryMovementEvent;
 use craft\commerce\events\UpdateInventoryLevelEvent;
@@ -178,6 +179,15 @@ class BackInStock extends Plugin
             }
 
             $this->getService()->syncVariantStockState($event->sender);
+        });
+
+        // Enabling or restoring a product doesn't save its variants, and stock may have arrived while it was hidden.
+        Event::on(Product::class, Element::EVENT_AFTER_PROPAGATE, function(ModelEvent $event) {
+            $this->getService()->queueProductEvaluations($event->sender);
+        });
+
+        Event::on(Product::class, Element::EVENT_AFTER_RESTORE, function(Event $event) {
+            $this->getService()->queueProductEvaluations($event->sender);
         });
 
         // Keeps retention and stalled-delivery recovery working on sites that never schedule the reconcile command.
