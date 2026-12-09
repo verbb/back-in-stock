@@ -13,9 +13,11 @@ use verbb\backinstock\records\Subscription;
 
 use Craft;
 use craft\base\Component;
+use craft\db\Query;
 use craft\helpers\Db;
 
 use DateTime;
+use yii\db\ActiveQuery;
 use yii\db\Expression;
 use yii\db\IntegrityException;
 
@@ -185,18 +187,15 @@ class Delivery extends Component
      */
     public function getRetryableAttempts(RestockRun $run): array
     {
-        $failed = array_filter($this->_latestAttempts($run), fn(DeliveryAttempt $attempt) => $attempt->status === DeliveryAttemptModel::STATUS_FAILED);
+        return $this->_retryableAttemptsQuery($run)->all();
+    }
 
-        if (!$failed) {
-            return [];
-        }
-
-        $activeIds = Subscription::find()
-            ->select('id')
-            ->where(['id' => array_keys($failed), 'state' => SubscriptionModel::STATE_ACTIVE])
-            ->column();
-
-        return array_values(array_filter($failed, fn(DeliveryAttempt $attempt) => in_array($attempt->subscriptionId, $activeIds)));
+    /**
+     * Counts what [[getRetryableAttempts()]] would return, without loading the attempts.
+     */
+    public function getRetryableAttemptCount(RestockRun $run): int
+    {
+        return (int)$this->_retryableAttemptsQuery($run)->count();
     }
 
     /**
@@ -267,6 +266,30 @@ class Delivery extends Component
         Craft::$app->getQueue()->delay($delay)->push(new DeliverAttemptJob(['attemptId' => $retry->id]));
 
         return true;
+    }
+
+    /**
+     * Filters in the database, because a large run can have more attempts than a CP request can load.
+     */
+    private function _retryableAttemptsQuery(RestockRun $run): ActiveQuery
+    {
+        $latestAttemptNumbers = (new Query())
+            ->select(['subscriptionId', 'attemptNumber' => new Expression('MAX([[attemptNumber]])')])
+            ->from(DeliveryAttempt::tableName())
+            ->where(['runId' => $run->id])
+            ->groupBy(['subscriptionId']);
+
+        return DeliveryAttempt::find()
+            ->alias('attempts')
+            ->select(['attempts.*'])
+            ->innerJoin(['latest' => $latestAttemptNumbers], '[[latest.subscriptionId]] = [[attempts.subscriptionId]] AND [[latest.attemptNumber]] = [[attempts.attemptNumber]]')
+            ->innerJoin(['subscriptions' => Subscription::tableName()], '[[subscriptions.id]] = [[attempts.subscriptionId]]')
+            ->where([
+                'attempts.runId' => $run->id,
+                'attempts.status' => DeliveryAttemptModel::STATUS_FAILED,
+                'subscriptions.state' => SubscriptionModel::STATE_ACTIVE,
+            ])
+            ->orderBy(['attempts.subscriptionId' => SORT_ASC]);
     }
 
     private function _latestAttempts(RestockRun $run): array

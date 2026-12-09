@@ -106,9 +106,9 @@
     {% else %}
         {% set selectionDescription = '{stock, plural, =1{# unit was} other{# units were}} in stock at the last check, so up to {limit, plural, =1{# subscriber} other{# subscribers}} could be selected.' | t('craft-commerce-back-in-stock', {stock: observedStock, limit: selectionLimit}) %}
     {% endif %}
-    {% set attemptCountDescription = attempts | length == 1
+    {% set attemptCountDescription = attemptTotal == 1
         ? '1 delivery attempt' | t('craft-commerce-back-in-stock')
-        : '{count} delivery attempts' | t('craft-commerce-back-in-stock', {count: attempts | length}) %}
+        : '{count} delivery attempts' | t('craft-commerce-back-in-stock', {count: attemptTotal | number}) %}
     {% set selectedCountDescription = record.selectedCount == 1
         ? '1 selected subscriber' | t('craft-commerce-back-in-stock')
         : '{count} selected subscribers' | t('craft-commerce-back-in-stock', {count: record.selectedCount | number}) %}
@@ -175,6 +175,13 @@
                         {% endif %}
                     {% endfor %}</tbody>
                 </table></div>
+                {% if attemptPageInfo %}
+                    {% include '_includes/pagination' with {
+                        pageInfo: attemptPageInfo,
+                        itemLabel: 'delivery attempt' | t('craft-commerce-back-in-stock'),
+                        itemsLabel: 'delivery attempts' | t('craft-commerce-back-in-stock'),
+                    } only %}
+                {% endif %}
                 {% else %}
                     <p class="zilch small">{{ record.selectedCount == 0 ? 'No subscriptions were selected for this restock, so there was nothing to deliver.' | t('craft-commerce-back-in-stock') : 'Delivery attempts have not been created for this notification yet.' | t('craft-commerce-back-in-stock') }}</p>
                 {% endif %}

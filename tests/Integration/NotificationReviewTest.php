@@ -9,9 +9,11 @@ use verbb\backinstock\records\RestockRun;
 
 use craft\commerce\elements\Variant;
 use craft\commerce\Plugin as Commerce;
+use craft\helpers\Db;
 
 use Symfony\Component\Mailer\Transport;
 
+use yii\base\Event;
 use yii\mail\BaseMailer;
 use yii\mail\MailEvent;
 
@@ -113,4 +115,71 @@ it('never retries unconfirmed sends or subscribers who are no longer waiting', f
 
     expect($delivery->getRetryableAttempts($run))->toBe([])
         ->and($delivery->retryFailed($run))->toBe(0);
+});
+
+it('offers only each waiting subscriber’s latest failed send for retry without loading the rest of the run', function() {
+    $delivery = BackInStock::$plugin->getDelivery();
+    $variant = $this->createVariant();
+    $subscriptions = [];
+
+    foreach (['failed', 'failed-twice', 'failed-then-sent', 'failed-then-cancelled', 'sent'] as $name) {
+        $subscriptions[$name] = $this->createSubscription($variant, "retryable-$name@example.test");
+    }
+
+    Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 5);
+    $run = BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+    $attemptFor = fn(string $name) => DeliveryAttempt::find()
+        ->where(['runId' => $run->id, 'subscriptionId' => $subscriptions[$name]->id])
+        ->orderBy(['attemptNumber' => SORT_DESC])
+        ->one();
+    $secondAttempt = function(string $name) use ($run, $subscriptions): int {
+        $attempt = new DeliveryAttempt([
+            'runId' => $run->id,
+            'subscriptionId' => $subscriptions[$name]->id,
+            'attemptNumber' => 2,
+            'status' => DeliveryAttemptModel::STATUS_PENDING,
+            'dueAt' => Db::prepareDateForDb(new DateTime()),
+        ]);
+        $attempt->save(false);
+
+        return (int)$attempt->id;
+    };
+
+    foreach (['failed', 'failed-twice', 'failed-then-sent', 'failed-then-cancelled'] as $name) {
+        deliverWithMailResult((int)$attemptFor($name)->id, false);
+    }
+
+    deliverWithMailResult((int)$attemptFor('sent')->id, true);
+    deliverWithMailResult($secondAttempt('failed-twice'), false);
+    deliverWithMailResult($secondAttempt('failed-then-sent'), true);
+    BackInStock::$plugin->getSubscriptions()->cancel($subscriptions['failed-then-cancelled']);
+
+    // Returns the callback's result and how many attempt records it loaded.
+    $withLoadCount = function(callable $callback): array {
+        $loaded = 0;
+        $countLoaded = function() use (&$loaded): void {
+            $loaded++;
+        };
+        Event::on(DeliveryAttempt::class, DeliveryAttempt::EVENT_AFTER_FIND, $countLoaded);
+
+        try {
+            return [$callback(), $loaded];
+        } finally {
+            Event::off(DeliveryAttempt::class, DeliveryAttempt::EVENT_AFTER_FIND, $countLoaded);
+        }
+    };
+    [$retryable, $retryableLoaded] = $withLoadCount(fn() => array_map(fn(DeliveryAttempt $attempt) => [$attempt->subscriptionId, $attempt->attemptNumber], $delivery->getRetryableAttempts($run)));
+
+    expect($retryable)->toBe([
+        [$subscriptions['failed']->id, 1],
+        [$subscriptions['failed-twice']->id, 2],
+    ])
+        // The run has seven attempts, but only the two retryable ones are loaded.
+        ->and($retryableLoaded)->toBe(2);
+
+    // The notification page only needs the number, so counting loads none.
+    [$retryableCount, $countLoaded] = $withLoadCount(fn() => $delivery->getRetryableAttemptCount($run));
+
+    expect($retryableCount)->toBe(2)
+        ->and($countLoaded)->toBe(0);
 });

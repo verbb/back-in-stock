@@ -373,26 +373,43 @@ class DashboardController extends Controller
             throw new NotFoundHttpException(Craft::t('craft-commerce-back-in-stock', 'Run not found.'));
         }
 
-        $attempts = DeliveryAttempt::find()
-            ->where(['runId' => $runId])
+        // A notify-everyone run has an attempt per waiting customer, so attempts are paged like the other detail tables.
+        $attemptQuery = DeliveryAttempt::find()->where(['runId' => $runId]);
+        $attemptTotal = (int)(clone $attemptQuery)->count();
+        $pageSize = self::PRODUCT_DETAIL_PAGE_SIZE;
+        $pageCount = max(1, (int)ceil($attemptTotal / $pageSize));
+        $page = min($this->_getPositiveIntegerParam('page', 1), $pageCount);
+        $attempts = (clone $attemptQuery)
             ->orderBy(['subscriptionId' => SORT_ASC, 'attemptNumber' => SORT_ASC])
+            ->offset(($page - 1) * $pageSize)
+            ->limit($pageSize)
             ->all();
         $subscriptionIds = array_values(array_unique(array_map(fn(DeliveryAttempt $attempt) => $attempt->subscriptionId, $attempts)));
         $subscriptions = Subscription::find()->where(['id' => $subscriptionIds])->indexBy('id')->all();
         $stock = $run->observedStock !== null ? (int)$run->observedStock : null;
+        $pageUrl = fn(int $number) => UrlHelper::cpUrl("back-in-stock/products/$variantId/activity/$runId", $number > 1 ? ['page' => $number] : []);
 
         return $this->renderTemplate('craft-commerce-back-in-stock/activity-detail', [
             'run' => $this->_decorateRuns([$run])[0],
             'attempts' => $attempts,
+            'attemptTotal' => $attemptTotal,
+            // Shaped for Craft's own pagination include.
+            'attemptPageInfo' => $pageCount > 1 ? [
+                'first' => ($page - 1) * $pageSize + 1,
+                'last' => ($page - 1) * $pageSize + count($attempts),
+                'total' => $attemptTotal,
+                'prevUrl' => $page > 1 ? $pageUrl($page - 1) : null,
+                'nextUrl' => $page < $pageCount ? $pageUrl($page + 1) : null,
+            ] : null,
             // Finished attempts show when they finished; waiting ones show when they are due.
             'attemptDates' => array_map(fn(DeliveryAttempt $attempt) => DateTimeHelper::toDateTime($attempt->completedAt ?: $attempt->dueAt), array_column($attempts, null, 'id')),
-            'hasRetries' => array_filter($attempts, fn(DeliveryAttempt $attempt) => (int)$attempt->attemptNumber > 1) !== [],
+            'hasRetries' => (clone $attemptQuery)->andWhere(['>', 'attemptNumber', 1])->exists(),
             'isStockMatched' => $run->notificationPolicy === Settings::NOTIFICATION_POLICY_STOCK_MATCHED,
             'observedStock' => $stock,
             'selectionLimit' => $stock !== null ? max(0, $stock) * max(1, (int)$run->subscribersPerUnit) : null,
             'subscriptions' => $subscriptions,
             'canManageNotifications' => Craft::$app->getUser()->checkPermission(BackInStock::PERMISSION_MANAGE_NOTIFICATIONS),
-            'retryableCount' => count(BackInStock::$plugin->getDelivery()->getRetryableAttempts($run)),
+            'retryableCount' => BackInStock::$plugin->getDelivery()->getRetryableAttemptCount($run),
             'needsReview' => BackInStock::$plugin->getDelivery()->needsReview($run),
         ]);
     }
