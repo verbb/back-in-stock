@@ -22,6 +22,7 @@ use Throwable;
 use yii\db\ActiveQuery;
 use yii\db\IntegrityException;
 
+use craft\commerce\elements\Product;
 use craft\commerce\elements\Variant;
 use craft\commerce\Plugin as Commerce;
 
@@ -41,6 +42,8 @@ class Availability extends Component
         $variant = BackInStock::$plugin->getService()->getLiveVariant($variantId, $siteId);
 
         if (!$variant) {
+            $this->_closeHiddenRun($variantId, $siteId);
+
             return null;
         }
 
@@ -49,10 +52,7 @@ class Availability extends Component
         $now = Db::prepareDateForDb(new DateTime());
 
         if (!BackInStock::$plugin->getService()->isVariantInStock($variant)) {
-            foreach (RestockRun::find()->where(['availabilityKey' => $availabilityKey])->all() as $run) {
-                $run->lastEvaluatedAt = $now;
-                BackInStock::$plugin->getDelivery()->closeSoldOutRun($run);
-            }
+            $this->_closeRun($availabilityKey);
 
             return null;
         }
@@ -150,6 +150,44 @@ class Availability extends Component
 
     // Private Methods
     // =========================================================================
+
+    private function _closeRun(string $availabilityKey): void
+    {
+        $now = Db::prepareDateForDb(new DateTime());
+
+        foreach (RestockRun::find()->where(['availabilityKey' => $availabilityKey])->all() as $run) {
+            $run->lastEvaluatedAt = $now;
+            BackInStock::$plugin->getDelivery()->closeSoldOutRun($run);
+        }
+    }
+
+    /**
+     * A product can sell out while it isn't live, and a run left open then absorbs the next restock. Sites in the same
+     * store where the product is still live evaluate the run themselves, so this only acts when none of them can, and
+     * never while stock remains, so hiding an in-stock product doesn't start a new restock.
+     */
+    private function _closeHiddenRun(int $variantId, int $siteId): void
+    {
+        $stores = Commerce::getInstance()->getStores();
+        $store = $stores->getStoreBySiteId($siteId);
+        $variant = Variant::find()->id($variantId)->siteId($siteId)->status(null)->one();
+
+        if (!$store || !$variant) {
+            return;
+        }
+
+        $isLiveInStore = Variant::find()
+            ->id($variantId)
+            ->siteId($stores->getAllSitesForStore($store)->pluck('id')->all())
+            ->productStatus(Product::STATUS_LIVE)
+            ->exists();
+
+        if ($isLiveInStore || BackInStock::$plugin->getService()->isVariantInStock($variant)) {
+            return;
+        }
+
+        $this->_closeRun(RestockRunModel::createAvailabilityKey($variantId, $store->id));
+    }
 
     private function _getLiveSiteIds(int $variantId, ActiveQuery $subscriptionQuery): array
     {
