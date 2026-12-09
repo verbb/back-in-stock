@@ -145,10 +145,13 @@ class BaseController extends Controller
         }
 
         $cancelled = BackInStock::$plugin->getSubscriptions()->cancel($subscription);
+
+        // A link only speaks for its own request, and the customer may have subscribed to this product again since.
         $message = match (true) {
             !$cancelled => Craft::t('craft-commerce-back-in-stock', 'This cancellation link is invalid or has expired.'),
             $subscription->state === SubscriptionModel::STATE_CANCELLED => Craft::t('craft-commerce-back-in-stock', 'Your back-in-stock notification has been cancelled.'),
-            default => Craft::t('craft-commerce-back-in-stock', 'You won’t receive any more notifications for this product.'),
+            $subscription->state === SubscriptionModel::STATE_NOTIFIED => Craft::t('craft-commerce-back-in-stock', 'This back-in-stock notification has already been sent.'),
+            default => Craft::t('craft-commerce-back-in-stock', 'This back-in-stock notification is no longer active.'),
         };
 
         return $this->_lifecycleResponse($cancelled, $message);

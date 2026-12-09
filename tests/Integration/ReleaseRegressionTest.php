@@ -1,6 +1,7 @@
 <?php
 
 use verbb\backinstock\BackInStock;
+use verbb\backinstock\controllers\BaseController;
 use verbb\backinstock\controllers\DashboardController;
 use verbb\backinstock\migrations\m261005_000000_subscription_lifecycle;
 use verbb\backinstock\migrations\m261005_010000_canonical_active_identity;
@@ -86,6 +87,34 @@ function collectEvaluationJobs(callable $callback): array
     }
 
     return $jobs;
+}
+
+function openCancellationLink(Subscription $subscription): array
+{
+    // The suite runs as a console app, so give the controller a bare web request and response for one JSON GET.
+    $app = Craft::$app;
+    $originalRequest = $app->getRequest();
+    $originalResponse = $app->getResponse();
+    $request = new class() extends craft\web\Request {
+        public function init(): void
+        {
+        }
+    };
+    $request->getHeaders()->set('Accept', 'application/json');
+    $request->setBodyParams([]);
+    $request->setQueryParams([
+        'uid' => $subscription->uid,
+        'cancellationToken' => BackInStock::$plugin->getSubscriptions()->createCancellationToken($subscription),
+    ]);
+    $app->set('request', $request);
+    $app->set('response', new craft\web\Response());
+
+    try {
+        return (new BaseController('base', BackInStock::$plugin))->actionCancel()->data;
+    } finally {
+        $app->set('request', $originalRequest);
+        $app->set('response', $originalResponse);
+    }
 }
 
 it('never sends lifecycle links through the param Craft reserves for its own tokens', function() {
@@ -928,4 +957,36 @@ it('drops queued confirmation emails once a subscription has been cancelled', fu
 
     expect($sentWhileActive)->toBe(1)
         ->and($sent)->toBe(1);
+});
+
+it('does not tell a customer notifications have stopped when an old cancellation link finds a finished request', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    $variant = $this->createVariant();
+    $subscriptions = BackInStock::$plugin->getSubscriptions();
+    $notified = $this->createSubscription($variant, 'again@example.test');
+    $subscriptions->markNotified($notified);
+    $expired = $this->createSubscription($variant, 'again@example.test');
+    $expired->state = SubscriptionModel::STATE_EXPIRED;
+    $expired->activeKey = null;
+    $expired->pendingKey = null;
+    $expired->save(false);
+
+    // The customer subscribed again after both finished, and that request is still waiting.
+    $waiting = $this->createSubscription($variant, 'again@example.test');
+    $notifiedPage = openCancellationLink($notified);
+    $expiredPage = openCancellationLink($expired);
+    $waiting->refresh();
+
+    expect($notifiedPage['success'])->toBeTrue()
+        ->and($notifiedPage['message'])->toBe('This back-in-stock notification has already been sent.')
+        ->and($expiredPage['success'])->toBeTrue()
+        ->and($expiredPage['message'])->toBe('This back-in-stock notification is no longer active.')
+        ->and($waiting->state)->toBe(SubscriptionModel::STATE_ACTIVE);
+
+    // A waiting request's own link still asks for confirmation before cancelling.
+    $prompt = openCancellationLink($waiting);
+
+    expect($prompt['requiresPost'] ?? false)->toBeTrue();
 });
