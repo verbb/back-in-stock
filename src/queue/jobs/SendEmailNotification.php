@@ -2,6 +2,7 @@
 namespace verbb\backinstock\queue\jobs;
 
 use verbb\backinstock\BackInStock;
+use verbb\backinstock\models\Subscription as SubscriptionModel;
 use verbb\backinstock\records\Log as LogRecord;
 
 use Craft;
@@ -29,8 +30,9 @@ class SendEmailNotification extends BaseJob
         $log = LogRecord::findOne($this->logId);
 
         if ($log) {
-            // Completed or migration-suppressed requests must not send delayed queue work.
-            if ($log->isNotified) {
+            // Completed or migration-suppressed requests must not send delayed queue work. Cancelled and expired
+            // subscriptions keep isNotified off, so the 4.2 state is checked as well.
+            if ($log->isNotified || $log->state !== SubscriptionModel::STATE_ACTIVE) {
                 return;
             }
 
@@ -51,9 +53,8 @@ class SendEmailNotification extends BaseJob
                     if (BackInStock::$plugin->getSettings()->purgeRequests) {
                         $log->delete();
                     } else {
-                        $log->isNotified = true;
-                        $log->pendingKey = null;
-                        $log->save(false);
+                        // Completing it the 4.2 way stops a later restock evaluation from notifying them again.
+                        BackInStock::$plugin->getSubscriptions()->markNotified($log);
                     }
                 }
             }

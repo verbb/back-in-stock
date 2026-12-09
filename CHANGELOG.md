@@ -19,6 +19,7 @@
 - Fixed Back in Stock emails ignoring the sender set for a site under Craft’s email Site Overrides when no plugin sender is configured.
 - Fixed expiring a large number of stale back-in-stock requests at once running out of memory, which left them all active and stopped old history being purged.
 - Fixed a notification’s detail page failing to load for very large restocks, by paging its delivery attempts.
+- Fixed notification emails queued before upgrading to 4.2 being sent again after the upgrade, or being sent to cancelled and expired subscriptions.
 
 ## 4.2.3 - 2026-12-02
 
