@@ -45,6 +45,7 @@
 - Fixed customers not being notified during a stock-matched restock when an earlier customer’s email was cancelled before sending because their request was cancelled or expired. A customer whose email was cancelled while the product was disabled is now notified once it’s enabled again.
 - Fixed the `reconcile` command selecting requests it was about to expire, which used up places in a stock-matched restock.
 - Fixed customers not being notified when a product sold out and came back into stock before the queue ran.
+- Fixed opening a verification link a second time, as an email security scanner may have done first, saying the link was invalid or had expired. It now says the request is already confirmed.
 
 ## 4.2.3 - 2026-12-02
 

@@ -45,7 +45,7 @@ class Subscriptions extends Component
         return Subscription::findOne(['uid' => $uid]);
     }
 
-    public function activate(Subscription $subscription): bool
+    public function activate(Subscription $subscription, string $source = 'verification'): bool
     {
         if ($subscription->state !== SubscriptionModel::STATE_PENDING_VERIFICATION) {
             return $subscription->state === SubscriptionModel::STATE_ACTIVE;
@@ -54,14 +54,16 @@ class Subscriptions extends Component
         $previousState = $subscription->state;
         $subscription->state = SubscriptionModel::STATE_ACTIVE;
         $subscription->verifiedAt = Db::prepareDateForDb(new DateTime());
-        $subscription->verificationTokenHash = null;
-        $subscription->verificationExpiresAt = null;
         $subscription->isNotified = false;
+
+        // The link stays valid until its window ends, so opening it again, including after a mail scanner opened it
+        // first or the request was activated another way, shows that it's already confirmed rather than an error. An
+        // active request has nothing left for the link to change.
 
         $saved = $subscription->save(false);
 
         if ($saved) {
-            $this->_triggerStateChange($subscription, $previousState, 'verification');
+            $this->_triggerStateChange($subscription, $previousState, $source);
         }
 
         return $saved;

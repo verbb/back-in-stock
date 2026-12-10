@@ -143,10 +143,13 @@ class BaseController extends Controller
     {
         $id = filter_var($this->request->getRequiredParam('id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => self::MAX_ID]]);
         $token = $this->request->getRequiredParam('verificationToken');
+        $wasConfirmed = $id !== false && BackInStock::$plugin->getSubscriptions()->getById($id)?->state === SubscriptionModel::STATE_ACTIVE;
         $verified = $id !== false && is_string($token) && BackInStock::$plugin->getSubscriptions()->verify($id, $token);
-        $message = $verified
-            ? Craft::t('craft-commerce-back-in-stock', 'Your back-in-stock notification is confirmed.')
-            : Craft::t('craft-commerce-back-in-stock', 'This verification link is invalid or has expired.');
+        $message = match (true) {
+            !$verified => Craft::t('craft-commerce-back-in-stock', 'This verification link is invalid or has expired.'),
+            $wasConfirmed => Craft::t('craft-commerce-back-in-stock', 'Your back-in-stock notification is already confirmed.'),
+            default => Craft::t('craft-commerce-back-in-stock', 'Your back-in-stock notification is confirmed.'),
+        };
 
         return $this->_lifecycleResponse($verified, $message);
     }
