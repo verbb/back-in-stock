@@ -106,6 +106,31 @@ class Subscriptions extends Component
         return true;
     }
 
+    /**
+     * Acts on a customer submitting the form again for a request they already have. The response stays the same, but
+     * the request should match it: a pending request is activated once verification is no longer required, one whose
+     * link expired or never arrived gets a new link, and an active request's expiry starts again.
+     */
+    public function resubmit(Subscription $subscription): void
+    {
+        $settings = Craft::$app->getPlugins()->getPlugin('craft-commerce-back-in-stock')->getSettings();
+
+        if ($subscription->state === SubscriptionModel::STATE_PENDING_VERIFICATION) {
+            if ($settings->requireVerification) {
+                $this->resendStaleVerification($subscription);
+            } else {
+                $this->activate($subscription, 'resubmission');
+            }
+
+            return;
+        }
+
+        if ($subscription->state === SubscriptionModel::STATE_ACTIVE) {
+            // Expiry counts from the last update, and the row is otherwise unchanged, so set the time directly.
+            Db::update(Subscription::tableName(), ['dateUpdated' => Db::prepareDateForDb(new DateTime())], ['id' => $subscription->id], updateTimestamp: false);
+        }
+    }
+
     public function markVerificationUndelivered(Subscription $subscription): void
     {
         $subscription->verificationTokenHash = null;

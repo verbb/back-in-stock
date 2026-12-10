@@ -88,3 +88,92 @@ it('tells a customer who opens their verification link again that the request is
     expect(openVerificationLinkForResubmission((int)$cancelled->id, $cancelledToken)['success'])->toBeFalse()
         ->and(Subscription::findOne($cancelled->id)->state)->toBe(SubscriptionModel::STATE_CANCELLED);
 });
+
+it('activates a pending request when the customer resubmits after verification was turned off', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = true;
+    $settings->sendConfirmation = false;
+    $subscriptions = BackInStock::$plugin->getSubscriptions();
+    $subscription = $this->createSubscription($this->createVariant(), 'resubmit-pending@example.test');
+    $subscriptions->queueVerification($subscription);
+    $sources = [];
+    $handler = function(SubscriptionStateEvent $event) use (&$sources): void {
+        $sources[] = [$event->newState, $event->source];
+    };
+
+    // The link has expired, which would send a new one while verification is still required.
+    $subscription->verificationExpiresAt = Db::prepareDateForDb((new DateTime())->modify('-1 minute'));
+    $subscription->save(false);
+    $settings->requireVerification = false;
+    Event::on(Subscriptions::class, Subscriptions::EVENT_AFTER_CHANGE_SUBSCRIPTION_STATE, $handler);
+
+    try {
+        $messages = captureSubscriptionMessages(fn() => $subscriptions->resubmit($subscription));
+    } finally {
+        Event::off(Subscriptions::class, Subscriptions::EVENT_AFTER_CHANGE_SUBSCRIPTION_STATE, $handler);
+    }
+
+    $subscription->refresh();
+
+    expect($messages)->toBe([])
+        ->and($subscription->state)->toBe(SubscriptionModel::STATE_ACTIVE)
+        ->and($sources)->toBe([[SubscriptionModel::STATE_ACTIVE, 'resubmission']]);
+});
+
+it('tells a customer whose request a resubmission activated that their old link is already confirmed', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = true;
+    $settings->sendConfirmation = false;
+    $subscriptions = BackInStock::$plugin->getSubscriptions();
+    $subscription = $this->createSubscription($this->createVariant(), 'resubmit-old-link@example.test');
+    $token = $subscriptions->prepareVerification($subscription);
+
+    $settings->requireVerification = false;
+    $subscriptions->resubmit($subscription);
+
+    expect(Subscription::findOne($subscription->id)->state)->toBe(SubscriptionModel::STATE_ACTIVE)
+        ->and(openVerificationLinkForResubmission((int)$subscription->id, $token))->toBe(['success' => true, 'message' => 'Your back-in-stock notification is already confirmed.']);
+});
+
+it('still sends a new link to a pending request whose link expired while verification is required', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = true;
+    $settings->sendConfirmation = false;
+    $subscriptions = BackInStock::$plugin->getSubscriptions();
+    $subscription = $this->createSubscription($this->createVariant(), 'resubmit-expired-link@example.test');
+    $subscriptions->queueVerification($subscription);
+
+    expect(captureSubscriptionMessages(fn() => $subscriptions->resubmit($subscription)))->toBe([]);
+
+    $subscription->verificationExpiresAt = Db::prepareDateForDb((new DateTime())->modify('-1 minute'));
+    $subscription->save(false);
+
+    expect(captureSubscriptionMessages(fn() => $subscriptions->resubmit($subscription)))->toBe(['back_in_stock_verification'])
+        ->and(Subscription::findOne($subscription->id)->state)->toBe(SubscriptionModel::STATE_PENDING_VERIFICATION);
+});
+
+it('starts an active request’s expiry again when the customer resubmits', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    $settings->activeExpiry = 30;
+    $subscriptions = BackInStock::$plugin->getSubscriptions();
+    $resubmitted = $this->createSubscription($this->createVariant(), 'resubmit-active@example.test');
+    $untouched = $this->createSubscription($this->createVariant(), 'resubmit-untouched@example.test');
+    $nearlyExpired = Db::prepareDateForDb((new DateTime())->modify('-29 days -23 hours'));
+
+    foreach ([$resubmitted, $untouched] as $subscription) {
+        Craft::$app->getDb()->createCommand()->update(Subscription::tableName(), ['dateUpdated' => $nearlyExpired], ['id' => $subscription->id], [], false)->execute();
+    }
+
+    $subscriptions->resubmit(Subscription::findOne($resubmitted->id));
+
+    // Two hours later, only the request nobody resubmitted has expired.
+    $twoHoursAgo = fn(string $date) => Db::prepareDateForDb((new DateTime($date))->modify('-2 hours'));
+    Craft::$app->getDb()->createCommand()->update(Subscription::tableName(), ['dateUpdated' => $twoHoursAgo(Subscription::findOne($resubmitted->id)->dateUpdated)], ['id' => $resubmitted->id], [], false)->execute();
+    Craft::$app->getDb()->createCommand()->update(Subscription::tableName(), ['dateUpdated' => $twoHoursAgo($nearlyExpired)], ['id' => $untouched->id], [], false)->execute();
+    $subscriptions->expireStale();
+
+    expect(Subscription::findOne($resubmitted->id)->state)->toBe(SubscriptionModel::STATE_ACTIVE)
+        ->and(Subscription::findOne($untouched->id)->state)->toBe(SubscriptionModel::STATE_EXPIRED);
+});

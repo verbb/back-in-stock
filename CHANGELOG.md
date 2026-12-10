@@ -46,6 +46,7 @@
 - Fixed the `reconcile` command selecting requests it was about to expire, which used up places in a stock-matched restock.
 - Fixed customers not being notified when a product sold out and came back into stock before the queue ran.
 - Fixed opening a verification link a second time, as an email security scanner may have done first, saying the link was invalid or had expired. It now says the request is already confirmed.
+- Fixed submitting the request form again for an existing request leaving it unchanged. A request waiting for verification is now activated if verification is no longer required, rather than sent another verification email, and a waiting request’s expiry starts again.
 
 ## 4.2.3 - 2026-12-02
 

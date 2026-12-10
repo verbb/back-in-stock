@@ -118,7 +118,7 @@ class BaseController extends Controller
             $subscription = Subscription::findOne(['pendingKey' => $pendingKey]);
 
             if ($subscription) {
-                BackInStock::$plugin->getSubscriptions()->resendStaleVerification($subscription);
+                BackInStock::$plugin->getSubscriptions()->resubmit($subscription);
             }
         }
 
