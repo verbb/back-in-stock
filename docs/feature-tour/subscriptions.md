@@ -16,13 +16,35 @@ Only active subscriptions can be selected when a variant becomes available, and 
 
 ## Duplicate Requests
 
-Repeated submissions for the same email address, variant, site, store, and language resolve to the existing active request. The public response remains neutral, so a storefront does not reveal whether that address was already subscribed.
+Repeated submissions for the same email address, variant, site, store, and language resolve to the existing request. The public response remains neutral, so a storefront does not reveal whether that address was already subscribed. A repeat submission restarts a waiting request’s expiry, activates a request still waiting for verification if verification is no longer required, and sends a new verification link if the last one has expired.
+
+Requests belong to the Commerce store their site used when they were made. If a site moves to another store, its existing requests aren’t notified from the new store’s stock and expire as usual, and a customer who subscribes again gets a new request in the new store.
 
 Optional `options` data can pass a small amount of extra storefront information to an email template, such as the label shown by a custom variant selector. Changing those details does not create another subscription for the same email address and variant.
 
 ## Email Verification
 
 When **Require Email Verification** is enabled, a new request waits for the customer to follow the signed link in its verification email. The verification window controls how long that link remains usable, while the pending expiry setting controls how long an unverified record is retained.
+
+Opening the link again within the verification window shows that the request is already confirmed, so a link an email security scanner opened first still works for the customer.
+
+Requests created in PHP with `Logs::saveLog()` only store the request. When verification is required, a new request waits for verification but no email is sent, so queue the verification email after saving it:
+
+```php
+use verbb\backinstock\BackInStock;
+use verbb\backinstock\models\Subscription as SubscriptionModel;
+use verbb\backinstock\records\Subscription;
+
+$isNew = !$log->id;
+
+if (BackInStock::$plugin->getLogs()->saveLog($log) && $isNew) {
+    $subscription = Subscription::findOne($log->id);
+
+    if ($subscription?->state === SubscriptionModel::STATE_PENDING_VERIFICATION) {
+        BackInStock::$plugin->getSubscriptions()->queueVerification($subscription);
+    }
+}
+```
 
 Verification is useful when a store wants stronger evidence that the recipient controls the submitted email address. When it is disabled, new subscriptions become active immediately and can optionally receive a confirmation message.
 
@@ -31,6 +53,10 @@ Verification is useful when a store wants stronger evidence that the recipient c
 Confirmation emails include a signed cancellation URL, so recipients can leave a waiting list without signing in. The link opens a short confirmation page, so an email security scanner that follows it cannot cancel the request. Custom confirmation templates receive the same `cancelUrl` value. Cancelling one variant does not affect subscriptions for other variants.
 
 Active subscriptions can also expire after a configured period without a successful notification. Expiry stops an old request from remaining on the waiting list indefinitely and allows that customer to subscribe again. **Completed History Retention** separately controls how long notified, cancelled, and expired records remain available when answering customer questions or investigating a problem.
+
+When a product is deleted and Craft’s garbage collection later removes it permanently, its requests, notifications and delivery history are removed with it, including customers who were still waiting. Deleting a site removes the requests made on it and their delivery history, and the notifications they were part of stay in Activity with their counts.
+
+Stores upgraded from 4.1 with **Purge Notification Requests** turned on keep removing each customer’s email address after their notification is sent. The setting is no longer shown in the control panel. To turn it off, set `'purgeRequests' => false` in `config/craft-commerce-back-in-stock.php`.
 
 ## Checking Whether a Customer Is Waiting
 

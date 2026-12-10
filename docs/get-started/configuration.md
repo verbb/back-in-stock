@@ -152,7 +152,7 @@ This field is shown in the control panel only when **Require Email Verification*
 
 **Type:** `int` · **Default:** `365`
 
-The number of days a waiting request can remain without a successful availability notification before it is marked expired. Expired requests cannot receive notifications and the customer can subscribe again. Requests that existed before upgrading to 4.2 count from the upgrade.
+The number of days a waiting request can remain without a successful availability notification before it is marked expired. Submitting the form again for the same request starts the period again. Expired requests cannot receive notifications and the customer can subscribe again. Requests that existed before upgrading to 4.2 count from the upgrade.
 :::
 
 ::: reference

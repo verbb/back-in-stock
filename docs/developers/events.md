@@ -116,6 +116,8 @@ Event::on(
 
 The event that is triggered after an availability delivery attempt has been processed and its notification totals have been refreshed. Read the attempt’s `status`, `errorCode`, and `errorMessage` for the recorded outcome.
 
+When a delivery finds the variant sold out, the notification closes and its other unsent attempts are cancelled together. The event is triggered once, for the attempt being delivered, and the notification’s refreshed totals include every attempt cancelled with it. Attempts cancelled when an availability check finds the variant sold out don’t trigger the event.
+
 ```php
 use verbb\backinstock\events\DeliveryAttemptEvent;
 use verbb\backinstock\services\Delivery;
