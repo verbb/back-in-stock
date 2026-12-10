@@ -47,7 +47,7 @@ class BackInStock extends Plugin
 
     public bool $hasCpSection = true;
     public bool $hasCpSettings = true;
-    public string $schemaVersion = '1.5.2';
+    public string $schemaVersion = '1.5.3';
 
 
     // Traits

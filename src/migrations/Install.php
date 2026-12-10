@@ -119,6 +119,7 @@ class Install extends Migration
         $this->createIndex(null, '{{%backinstock_records}}', ['storeId'], false);
         $this->createIndex(null, '{{%backinstock_records}}', ['state'], false);
         $this->createIndex(null, '{{%backinstock_records}}', ['activeKey'], true);
+        $this->createIndex(null, '{{%backinstock_records}}', ['uid'], false);
         $this->createIndex(null, '{{%backinstock_inventory}}', ['variantId'], false);
         $this->createIndex(null, '{{%backinstock_runs}}', ['variantId', 'storeId'], false);
         $this->createIndex(null, '{{%backinstock_runs}}', ['availabilityKey'], true);
