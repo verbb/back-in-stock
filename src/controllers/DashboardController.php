@@ -70,8 +70,9 @@ class DashboardController extends Controller
     {
         $this->_requireDashboardAccess();
 
-        // Until the first request arrives the Overview is one page empty state. Restock runs outlive purged requests,
-        // so a store whose request history was removed keeps its normal Overview.
+        // With no requests or restocks the Overview is a one page empty state. Restock runs outlive purged requests, so a
+        // store that has had a restock keeps its normal Overview, but one whose only requests were removed by retention
+        // before any restock sees this page again, which has nothing else to show.
         if (!Subscription::find()->exists() && !RestockRun::find()->exists()) {
             return $this->renderTemplate('craft-commerce-back-in-stock/overview', [
                 'firstRun' => true,

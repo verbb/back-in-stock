@@ -14,7 +14,7 @@
         {# Notifications work with the bundled emails, so the only setup left is the storefront form. #}
         <pk-state-panel layout="page" heading="{{ 'Add the request form' | t('craft-commerce-back-in-stock') }}" heading-level="2">
             {% include 'craft-commerce-back-in-stock/_includes/spots/requests' %}
-            {{ 'Once your product templates have the request form, customers can ask to be emailed when a sold-out variant is back, and their requests show up here.' | t('craft-commerce-back-in-stock') }}
+            {{ 'Once your product templates have the request form, customers can ask to be emailed when a sold-out variant is back, and their requests show up here. You’ll see this page again if every earlier request is removed before any product comes back in stock.' | t('craft-commerce-back-in-stock') }}
             {# Requests arrive from the storefront, so there's no create action here, only the guide as one grey button. #}
             <pk-button slot="actions" href="https://verbb.io/craft-plugins/back-in-stock/docs/template-guides/example-form" target="_blank" rel="noopener">{{ 'View template guide' | t('craft-commerce-back-in-stock') }}</pk-button>
         </pk-state-panel>

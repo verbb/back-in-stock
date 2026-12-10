@@ -9,6 +9,7 @@
 - Improved the performance of searching Products on multi-site installs.
 - A notification’s summary no longer suggests its recipients were selected from the stock shown, which is the stock at the last check.
 - A notification’s Needs Review count is now labelled Failed or Unconfirmed once the notification has been reviewed.
+- The Overview’s first-run page now says it returns if every earlier request is removed before any product comes back in stock.
 
 ### Fixed
 - Fixed notification requests failing when a template passes an empty `options` hash through `json_encode`.
