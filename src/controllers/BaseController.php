@@ -111,7 +111,7 @@ class BaseController extends Controller
                     'subscriptionId' => $subscription->id,
                     'messageKey' => 'back_in_stock_confirmation',
                     'template' => $settings->getConfirmationEmailTemplate(),
-                    'subject' => $settings->confirmationEmailSubject,
+                    'subject' => $settings->getConfirmationEmailSubject(),
                 ]));
             }
         } elseif ($pendingKey = $log->getPendingIdentityKey()) {

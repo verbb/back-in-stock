@@ -13,6 +13,8 @@ class Settings extends Model
 
     public const NOTIFICATION_POLICY_ALL = 'all';
     public const NOTIFICATION_POLICY_STOCK_MATCHED = 'stockMatched';
+    public const DEFAULT_CONFIRMATION_EMAIL_SUBJECT = 'Back in stock notification confirmation for {{ variant.title }}';
+    public const DEFAULT_EMAIL_SUBJECT = 'Order today, {{ variant.title }} is now in stock';
 
 
     // Properties
@@ -25,9 +27,9 @@ class Settings extends Model
     public bool $includeAvailableForPurchase = false;
     public bool $sendConfirmation = false;
     public ?string $confirmationEmailTemplate = null;
-    public string $confirmationEmailSubject = 'Back in stock notification confirmation for {{ variant.title }}';
+    public string $confirmationEmailSubject = self::DEFAULT_CONFIRMATION_EMAIL_SUBJECT;
     public ?string $emailTemplate = null;
-    public string $emailSubject = 'Order today, {{ variant.title }} is now in stock';
+    public string $emailSubject = self::DEFAULT_EMAIL_SUBJECT;
     public bool $purgeRequests = false;
     public ?string $fromEmail = null;
     public ?string $fromName = null;
@@ -74,6 +76,22 @@ class Settings extends Model
         $settings = Craft::$app->getProjectConfig()->get('email');
 
         return App::parseEnv($this->fromName) ?? App::parseEnv($settings['fromName']);
+    }
+
+    /**
+     * A cleared subject field means the default, as its placeholder shows, rather than an email with no subject.
+     */
+    public function getConfirmationEmailSubject(): string
+    {
+        return trim($this->confirmationEmailSubject) !== '' ? $this->confirmationEmailSubject : self::DEFAULT_CONFIRMATION_EMAIL_SUBJECT;
+    }
+
+    /**
+     * A cleared subject field means the default, as its placeholder shows, rather than an email with no subject.
+     */
+    public function getEmailSubject(): string
+    {
+        return trim($this->emailSubject) !== '' ? $this->emailSubject : self::DEFAULT_EMAIL_SUBJECT;
     }
 
     public function getConfirmationEmailTemplate(): ?string

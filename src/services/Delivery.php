@@ -93,7 +93,7 @@ class Delivery extends Component
             $subscription,
             'back_in_stock_available',
             $settings->getEmailTemplate(),
-            $settings->emailSubject,
+            $settings->getEmailSubject(),
         );
         $this->_complete($attempt, $result['status'], $result['code'], $result['message']);
 

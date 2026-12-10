@@ -55,10 +55,10 @@
     <div data-bis-template-subject="confirmationEmailTemplate" class="{{ not settings.confirmationEmailTemplate ? 'hidden' }}">
     {{ forms.textField({
         label: 'Confirmation Email Subject' | t('craft-commerce-back-in-stock'),
-        instructions: 'The email subject used with a custom confirmation template. Without one, the subject comes from the System Message.' | t('craft-commerce-back-in-stock'),
+        instructions: 'The email subject used with a custom confirmation template. Leave blank to use the default. Without a custom template, the subject comes from the System Message.' | t('craft-commerce-back-in-stock'),
         name: 'confirmationEmailSubject',
         value: settings.confirmationEmailSubject,
-        placeholder: 'Back in stock notification confirmation for {{ variant.title }}' | t('craft-commerce-back-in-stock'),
+        placeholder: constant('verbb\\backinstock\\models\\Settings::DEFAULT_CONFIRMATION_EMAIL_SUBJECT') | t('craft-commerce-back-in-stock'),
         errors: settings.getErrors('confirmationEmailSubject'),
         warning: macros.configWarning('confirmationEmailSubject', 'craft-commerce-back-in-stock'),
     }) }}
@@ -80,10 +80,10 @@
 <div data-bis-template-subject="emailTemplate" class="{{ not settings.emailTemplate ? 'hidden' }}">
 {{ forms.textField({
     label: 'Notification Email Subject' | t('craft-commerce-back-in-stock'),
-    instructions: 'The email subject used with a custom notification template. Without one, the subject comes from the System Message.' | t('craft-commerce-back-in-stock'),
+    instructions: 'The email subject used with a custom notification template. Leave blank to use the default. Without a custom template, the subject comes from the System Message.' | t('craft-commerce-back-in-stock'),
     name: 'emailSubject',
     value: settings.emailSubject,
-    placeholder: 'Order today, {{ variant.title }} is now in stock' | t('craft-commerce-back-in-stock'),
+    placeholder: constant('verbb\\backinstock\\models\\Settings::DEFAULT_EMAIL_SUBJECT') | t('craft-commerce-back-in-stock'),
     errors: settings.getErrors('emailSubject'),
     warning: macros.configWarning('emailSubject', 'craft-commerce-back-in-stock'),
 }) }}

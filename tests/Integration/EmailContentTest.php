@@ -5,6 +5,21 @@ use verbb\backinstock\models\Settings;
 
 uses(verbb\backinstock\tests\Integration\TestCase::class);
 
+it('uses the default subject when a custom template’s subject is cleared', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->emailSubject = '  ';
+    $settings->confirmationEmailSubject = '';
+
+    expect($settings->getEmailSubject())->toBe(Settings::DEFAULT_EMAIL_SUBJECT)
+        ->and($settings->getConfirmationEmailSubject())->toBe(Settings::DEFAULT_CONFIRMATION_EMAIL_SUBJECT);
+
+    $settings->emailSubject = 'Custom {{ variant.title }}';
+    $settings->confirmationEmailSubject = 'Joined {{ variant.title }}';
+
+    expect($settings->getEmailSubject())->toBe('Custom {{ variant.title }}')
+        ->and($settings->getConfirmationEmailSubject())->toBe('Joined {{ variant.title }}');
+});
+
 it('leaves out the View product link when the product has no URL', function() {
     $variant = $this->createVariant();
     $subscription = $this->createSubscription($variant, 'no-url@example.test');

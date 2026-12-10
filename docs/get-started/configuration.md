@@ -202,7 +202,7 @@ An optional site Twig template that completely replaces the `back_in_stock_confi
 
 **Type:** `string` · **Default:** `'Back in stock notification confirmation for {{ variant.title }}'`
 
-The Twig-enabled subject used with `confirmationEmailTemplate`. Craft’s editable System Message subject is used when no custom template is configured.
+The Twig-enabled subject used with `confirmationEmailTemplate`. An empty value uses the default. Craft’s editable System Message subject is used when no custom template is configured.
 :::
 
 ::: reference
@@ -218,5 +218,5 @@ An optional site Twig template that completely replaces the `back_in_stock_avail
 
 **Type:** `string` · **Default:** `'Order today, {{ variant.title }} is now in stock'`
 
-The Twig-enabled subject used with `emailTemplate`. Craft’s editable System Message subject is used when no custom template is configured.
+The Twig-enabled subject used with `emailTemplate`. An empty value uses the default. Craft’s editable System Message subject is used when no custom template is configured.
 :::

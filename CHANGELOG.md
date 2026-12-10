@@ -50,6 +50,7 @@
 - Fixed customers who subscribe again after their site moved to another Commerce store not being notified from the new store’s stock.
 - Fixed changing the Stock Threshold or Require Available for Purchase setting not notifying customers waiting for variants that now count as available until their stock next changed.
 - Fixed the default availability email and the bundled email templates showing a “View product” link that went nowhere for products without URLs. If you’ve customised the “When a subscribed product is available again” System Message, wrap the link in `{% if variant.url %}`.
+- Fixed emails sent from a custom email template having no subject when the Email Subject or Confirmation Email Subject setting was cleared. They now use the default subject.
 
 ## 4.2.3 - 2026-12-02
 
