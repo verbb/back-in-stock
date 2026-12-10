@@ -177,3 +177,87 @@ it('starts an active request’s expiry again when the customer resubmits', func
     expect(Subscription::findOne($resubmitted->id)->state)->toBe(SubscriptionModel::STATE_ACTIVE)
         ->and(Subscription::findOne($untouched->id)->state)->toBe(SubscriptionModel::STATE_EXPIRED);
 });
+
+it('creates a new request when the customer subscribes again after their site moved to another store', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    $variant = $this->createVariant();
+    $original = $this->createSubscription($variant, 'moved-store@example.test');
+
+    // The request was made while the site belonged to another store.
+    $db = Craft::$app->getDb();
+    $db->createCommand()->insert('{{%commerce_stores}}', [
+        'name' => 'Previous store',
+        'handle' => 'previousStore' . StringHelper::randomString(6),
+        'primary' => false,
+        'dateCreated' => Db::prepareDateForDb(new DateTime()),
+        'dateUpdated' => Db::prepareDateForDb(new DateTime()),
+        'uid' => StringHelper::UUID(),
+    ])->execute();
+    $previousStoreId = (int)$db->getLastInsertID('{{%commerce_stores}}');
+    $db->createCommand()->update(Subscription::tableName(), [
+        'storeId' => $previousStoreId,
+        'activeKey' => SubscriptionModel::createActiveKey('moved-store@example.test', (int)$variant->id, (int)$variant->siteId, $previousStoreId, Craft::$app->language),
+    ], ['id' => $original->id], [], false)->execute();
+
+    $log = new Log(['variantId' => $variant->id, 'siteId' => $variant->siteId, 'locale' => Craft::$app->language]);
+    $log->setEmail('moved-store@example.test');
+
+    expect(BackInStock::$plugin->getLogs()->saveLog($log))->toBeTrue();
+
+    $original->refresh();
+    $replacement = Subscription::findOne($log->id);
+
+    expect($replacement->id)->not->toBe($original->id)
+        ->and($replacement->state)->toBe(SubscriptionModel::STATE_ACTIVE)
+        ->and((int)$replacement->storeId)->toBe((int)$variant->getStore()->id)
+        ->and($replacement->pendingKey)->not->toBeNull()
+        ->and($original->state)->toBe(SubscriptionModel::STATE_ACTIVE)
+        ->and($original->pendingKey)->toBeNull();
+
+    // Within one store, the same request is still a duplicate.
+    $duplicate = new Log(['variantId' => $variant->id, 'siteId' => $variant->siteId, 'locale' => Craft::$app->language]);
+    $duplicate->setEmail('moved-store@example.test');
+
+    expect(BackInStock::$plugin->getLogs()->saveLog($duplicate))->toBeFalse()
+        ->and($duplicate->getHasOnlyDuplicateError())->toBeTrue();
+});
+
+it('keeps another store’s request identity when a new request turns out to be a duplicate', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    $variant = $this->createVariant();
+    $email = 'moved-back@example.test';
+    $storeId = (int)$variant->getStore()->id;
+    $db = Craft::$app->getDb();
+    $db->createCommand()->insert('{{%commerce_stores}}', [
+        'name' => 'Other store',
+        'handle' => 'otherStore' . StringHelper::randomString(6),
+        'primary' => false,
+        'dateCreated' => Db::prepareDateForDb(new DateTime()),
+        'dateUpdated' => Db::prepareDateForDb(new DateTime()),
+        'uid' => StringHelper::UUID(),
+    ])->execute();
+    $otherStoreId = (int)$db->getLastInsertID('{{%commerce_stores}}');
+
+    // A request made while the site was in the other store, and one made here since, which took over the identity both
+    // share. A failed save once gave that identity back to the other store's request.
+    $other = $this->createSubscription($variant, $email);
+    $pendingKey = $other->pendingKey;
+    $db->createCommand()->update(Subscription::tableName(), [
+        'storeId' => $otherStoreId,
+        'activeKey' => SubscriptionModel::createActiveKey($email, (int)$variant->id, (int)$variant->siteId, $otherStoreId, Craft::$app->language),
+    ], ['id' => $other->id], [], false)->execute();
+    $here = $this->createSubscription($variant, $email);
+    $db->createCommand()->update(Subscription::tableName(), ['pendingKey' => null], ['id' => $here->id], [], false)->execute();
+    $db->createCommand()->update(Subscription::tableName(), ['pendingKey' => $pendingKey], ['id' => $other->id], [], false)->execute();
+
+    $log = new Log(['variantId' => $variant->id, 'siteId' => $variant->siteId, 'locale' => Craft::$app->language]);
+    $log->setEmail($email);
+
+    expect(BackInStock::$plugin->getLogs()->saveLog($log))->toBeFalse()
+        ->and($log->getHasOnlyDuplicateError())->toBeTrue()
+        ->and(Subscription::findOne($other->id)->pendingKey)->toBe($pendingKey);
+});

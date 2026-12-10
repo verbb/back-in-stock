@@ -16,6 +16,7 @@ use yii\validators\InlineValidator;
 
 use craft\commerce\elements\Product;
 use craft\commerce\elements\Variant;
+use craft\commerce\Plugin as Commerce;
 
 /**
  * @deprecated in 4.2.0. Use [[Subscription]] and [[\verbb\backinstock\records\Subscription]] instead.
@@ -241,6 +242,11 @@ class Log extends Model
         }
 
         $duplicateQuery = LogRecord::find()->where(['pendingKey' => $pendingKey]);
+
+        // A request made before its site moved to another store can't be notified in the new one, so it isn't a duplicate.
+        if ($store = Commerce::getInstance()->getStores()->getStoreBySiteId($this->siteId)) {
+            $duplicateQuery->andWhere(['storeId' => $store->id]);
+        }
 
         if ($this->id) {
             $duplicateQuery->andWhere(['not', ['id' => $this->id]]);

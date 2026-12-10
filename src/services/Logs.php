@@ -116,10 +116,26 @@ class Logs extends Component
             $logRecord->isNotified = $logRecord->state === Subscription::STATE_NOTIFIED;
         }
 
+        $transaction = Craft::$app->getDb()->beginTransaction();
+
         try {
+            // The duplicate check is per store, so a request left in the store its site used to belong to gives up the
+            // identity it shares with this one. It stays as it is otherwise, and expires as usual. The transaction keeps
+            // the identity there if this request turns out to be a duplicate after all.
+            if ($isNewLog && $logRecord->pendingKey) {
+                LogRecord::updateAll(['pendingKey' => null], [
+                    'and',
+                    ['pendingKey' => $logRecord->pendingKey],
+                    ['not', ['storeId' => $logRecord->storeId]],
+                ]);
+            }
+
             $logRecord->save(false);
-        } catch (IntegrityException $e) {
-            if ($isNewLog && $this->_isDuplicateKeyException($e) && LogRecord::find()->where(['activeKey' => $logRecord->activeKey])->exists()) {
+            $transaction->commit();
+        } catch (Throwable $e) {
+            $transaction->rollBack();
+
+            if ($isNewLog && $e instanceof IntegrityException && $this->_isDuplicateKeyException($e) && LogRecord::find()->where(['activeKey' => $logRecord->activeKey])->exists()) {
                 $log->markAsDuplicate();
 
                 return false;

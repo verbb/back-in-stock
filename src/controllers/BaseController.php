@@ -19,6 +19,7 @@ use yii\web\Response;
 use yii\web\TooManyRequestsHttpException;
 
 use craft\commerce\elements\Variant;
+use craft\commerce\Plugin as Commerce;
 
 class BaseController extends Controller
 {
@@ -114,8 +115,8 @@ class BaseController extends Controller
                 ]));
             }
         } elseif ($pendingKey = $log->getPendingIdentityKey()) {
-            // A customer whose link expired or never arrived would otherwise be locked out until the request expires.
-            $subscription = Subscription::findOne(['pendingKey' => $pendingKey]);
+            // A request left in a store the site used to belong to can share the identity, but it isn't this one.
+            $subscription = Subscription::findOne(['pendingKey' => $pendingKey, 'storeId' => Commerce::getInstance()->getStores()->getStoreBySiteId($log->siteId)?->id]);
 
             if ($subscription) {
                 BackInStock::$plugin->getSubscriptions()->resubmit($subscription);
