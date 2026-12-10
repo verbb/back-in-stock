@@ -704,14 +704,18 @@ class DashboardController extends Controller
 
         if ($search !== '') {
             $like = Craft::$app->getDb()->getIsPgsql() ? 'ILIKE' : 'LIKE';
+            // A title can match on any site. Checking each element's titles separately keeps this linear, where joining
+            // the variant's and product's titles for every site multiplied the rows by the site count twice.
+            $titleMatches = fn(string $elementColumn) => ['exists', (new Query())
+                ->from(['es' => '{{%elements_sites}}'])
+                ->where("[[es.elementId]] = $elementColumn")
+                ->andWhere([$like, 'es.title', $search])];
             $matchingCommerceVariants = (new Query())
-                ->select('v.id')->distinct()
+                ->select('v.id')
                 ->from(['v' => '{{%commerce_variants}}'])
                 ->innerJoin(['p' => '{{%commerce_products}}'], '[[p.id]] = [[v.primaryOwnerId]]')
                 ->innerJoin(['purchasable' => '{{%commerce_purchasables}}'], '[[purchasable.id]] = [[v.id]]')
-                ->leftJoin(['vt' => '{{%elements_sites}}'], '[[vt.elementId]] = [[v.id]]')
-                ->leftJoin(['pt' => '{{%elements_sites}}'], '[[pt.elementId]] = [[p.id]]')
-                ->where(['or', [$like, 'vt.title', $search], [$like, 'pt.title', $search], [$like, 'purchasable.sku', $search]]);
+                ->where(['or', [$like, 'purchasable.sku', $search], $titleMatches('[[v.id]]'), $titleMatches('[[p.id]]')]);
             $matchingSubscriberVariants = (new Query())
                 ->select('variantId')
                 ->from(Subscription::tableName())

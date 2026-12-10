@@ -72,3 +72,53 @@ it('shows the Overview’s newest activity without counting every entry', functi
         ->and($paged['total'])->toBeGreaterThanOrEqual(10)
         ->and($overviewQueries)->toBeLessThan($pagedQueries);
 });
+
+it('finds products by variant title, product title and SKU', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    $variant = $this->createVariant();
+    $this->createSubscription($variant, 'search-customer@example.test');
+    $controller = new DashboardController('dashboard', BackInStock::$plugin);
+    $found = fn(string $search): array => array_column((new ReflectionMethod($controller, '_productActivityData'))->invoke($controller, 'all', $search, 0, 'waiting', 1)['products'], 'variantId');
+    $productTitle = $variant->getOwner()->title;
+
+    expect($found('Test variant'))->toContain((int)$variant->id)
+        ->and($found($productTitle))->toBe([(int)$variant->id])
+        ->and($found($variant->getSku()))->toBe([(int)$variant->id])
+        ->and($found('search-customer'))->toBe([(int)$variant->id])
+        ->and($found('nothing matches this'))->toBe([]);
+});
+
+it('finds a product once by a title from any site', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    $sites = Craft::$app->getSites();
+    $primarySite = $sites->getPrimarySite();
+    $otherSite = new Site([
+        'groupId' => $primarySite->groupId,
+        'name' => 'Search Site',
+        'handle' => 'searchSite' . bin2hex(random_bytes(4)),
+        'language' => $primarySite->language,
+        'hasUrls' => false,
+        'primary' => false,
+        'enabled' => true,
+    ]);
+    expect($sites->saveSite($otherSite))->toBeTrue();
+
+    try {
+        $variant = $this->createVariant(0, null, [$otherSite->id]);
+        $this->createSubscription($variant, 'search-sites@example.test');
+        Db::update('{{%elements_sites}}', ['title' => 'Zebra Abroad'], ['elementId' => $variant->id, 'siteId' => $otherSite->id], updateTimestamp: false);
+        $controller = new DashboardController('dashboard', BackInStock::$plugin);
+        $found = fn(string $search): array => array_column((new ReflectionMethod($controller, '_productActivityData'))->invoke($controller, 'all', $search, 0, 'waiting', 1)['products'], 'variantId');
+
+        // The product title is the same on both sites, so each site's row matches it.
+        expect($found('Zebra Abroad'))->toBe([(int)$variant->id])
+            ->and($found($variant->getOwner()->title))->toBe([(int)$variant->id]);
+    } finally {
+        // Keeps the in-memory site list in step with the database once the test transaction rolls back.
+        $sites->deleteSite($otherSite);
+    }
+});
