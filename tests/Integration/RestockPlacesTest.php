@@ -1,6 +1,7 @@
 <?php
 
 use verbb\backinstock\BackInStock;
+use verbb\backinstock\console\controllers\ReconcileController;
 use verbb\backinstock\events\SubscriptionMessageEvent;
 use verbb\backinstock\models\DeliveryAttempt as DeliveryAttemptModel;
 use verbb\backinstock\models\RestockRun as RestockRunModel;
@@ -8,7 +9,11 @@ use verbb\backinstock\models\Settings;
 use verbb\backinstock\models\Subscription as SubscriptionModel;
 use verbb\backinstock\queue\jobs\EvaluateAvailability;
 use verbb\backinstock\records\DeliveryAttempt;
+use verbb\backinstock\records\RestockRun;
+use verbb\backinstock\records\Subscription;
 use verbb\backinstock\services\Service;
+
+use craft\helpers\Db;
 
 use craft\commerce\Plugin as Commerce;
 
@@ -173,6 +178,23 @@ it('selects a waiting customer again once a product disabled before their send i
         ->and($run->selectedCount)->toBe(2)
         ->and($run->sentCount)->toBe(2)
         ->and($run->cancelledCount)->toBe(0);
+});
+
+it('expires stale requests before reconcile selects recipients', function() {
+    useStockMatchedSettings();
+    BackInStock::$plugin->getSettings()->activeExpiry = 365;
+    $variant = $this->createVariant();
+    $stale = $this->createSubscription($variant, 'reconcile-stale@example.test');
+    $waiting = $this->createSubscription($variant, 'reconcile-waiting@example.test');
+    Craft::$app->getDb()->createCommand()->update(Subscription::tableName(), ['dateUpdated' => Db::prepareDateForDb((new DateTime())->modify('-366 days'))], ['id' => $stale->id], [], false)->execute();
+
+    Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 1);
+    (new ReconcileController('reconcile', BackInStock::$plugin))->actionIndex();
+    $run = RestockRun::find()->where(['variantId' => $variant->id])->one();
+    $stale->refresh();
+
+    expect($stale->state)->toBe(SubscriptionModel::STATE_EXPIRED)
+        ->and(selectedSubscriptionIds($run->id))->toBe([(int)$waiting->id]);
 });
 
 it('gives a stock-matched place back to its customer once a product disabled before their send is enabled', function() {

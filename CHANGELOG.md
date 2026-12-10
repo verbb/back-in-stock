@@ -43,6 +43,7 @@
 - Fixed the Overview’s “View all waiting products” link not showing the most-waited-for products first when a different sort had been saved on Products.
 - Fixed old Back in Stock control panel URLs redirecting endlessly on servers that pass Craft’s path parameter in the query string with `omitScriptNameInUrls` enabled.
 - Fixed customers not being notified during a stock-matched restock when an earlier customer’s email was cancelled before sending because their request was cancelled or expired. A customer whose email was cancelled while the product was disabled is now notified once it’s enabled again.
+- Fixed the `reconcile` command selecting requests it was about to expire, which used up places in a stock-matched restock.
 
 ## 4.2.3 - 2026-12-02
 
