@@ -104,7 +104,8 @@
     {% elseif observedStock is null %}
         {% set selectionDescription = 'Stock was unlimited, so everyone waiting was selected.' | t('craft-commerce-back-in-stock') %}
     {% else %}
-        {% set selectionDescription = '{stock, plural, =1{# unit was} other{# units were}} in stock at the last check, so up to {limit, plural, =1{# subscriber} other{# subscribers}} could be selected.' | t('craft-commerce-back-in-stock', {stock: observedStock, limit: selectionLimit}) %}
+        {# The stock is the latest reading, not the one recipients were selected from, so it doesn't explain the selection. #}
+        {% set selectionDescription = '{stock, plural, =1{# unit was} other{# units were}} in stock at the last check, which allows up to {limit, plural, =1{# subscriber} other{# subscribers}}. Subscribers were selected from the stock available when each was chosen.' | t('craft-commerce-back-in-stock', {stock: observedStock, limit: selectionLimit}) %}
     {% endif %}
     {% set attemptCountDescription = attemptTotal == 1
         ? '1 delivery attempt' | t('craft-commerce-back-in-stock')

@@ -7,6 +7,7 @@
 - Improved the performance of cancellation links on stores with a large request history.
 - Improved the performance of the Overview on stores with a large request history.
 - Improved the performance of searching Products on multi-site installs.
+- A notification’s summary no longer suggests its recipients were selected from the stock shown, which is the stock at the last check.
 
 ### Fixed
 - Fixed notification requests failing when a template passes an empty `options` hash through `json_encode`.
