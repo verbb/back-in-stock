@@ -77,8 +77,6 @@ class BackInStock extends Plugin
         if (Craft::$app->getRequest()->getIsCpRequest()) {
             $this->_registerCpRoutes();
         }
-
-        $this->hasCpSection = $this->getSettings()->hasCpSection;
     }
 
     public function getPluginName(): string
@@ -86,8 +84,14 @@ class BackInStock extends Plugin
         return Craft::t('craft-commerce-back-in-stock', $this->getSettings()->pluginName);
     }
 
-    public function getCpNavItem(): array
+    public function getCpNavItem(): ?array
     {
+        // The setting only hides the navigation item. Craft registers the Access Back In Stock permission only for a
+        // plugin with a section, and saving a user group without it on would drop every grant.
+        if (!$this->getSettings()->hasCpSection) {
+            return null;
+        }
+
         $nav = parent::getCpNavItem();
 
         $nav['label'] = $this->getPluginName();
