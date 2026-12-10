@@ -273,7 +273,7 @@ class BackInStock extends Plugin
                 'key' => 'back_in_stock_available',
                 'heading' => Craft::t('craft-commerce-back-in-stock', 'When a subscribed product is available again'),
                 'subject' => Craft::t('craft-commerce-back-in-stock', '{{ variant.title }} is back in stock'),
-                'body' => Craft::t('craft-commerce-back-in-stock', "{{ variant.title }} is available again.\n\n[View product]({{ variant.url|raw }})\n\n[Cancel this notification]({{ cancelUrl }})"),
+                'body' => Craft::t('craft-commerce-back-in-stock', "{{ variant.title }} is available again.\n\n{% if variant.url %}[View product]({{ variant.url|raw }})\n\n{% endif %}[Cancel this notification]({{ cancelUrl }})"),
             ];
         });
     }
