@@ -62,6 +62,7 @@ class Delivery extends Component
         if ($subscription->state !== SubscriptionModel::STATE_ACTIVE) {
             $this->_complete($attempt, DeliveryAttemptModel::STATUS_CANCELLED, 'subscription-inactive', 'The subscription is no longer active.');
             $this->_refreshRun($run);
+            BackInStock::$plugin->getAvailability()->queueRunEvaluation($run);
             $this->_triggerAfterComplete($attempt, $run, $subscription);
 
             return;
@@ -73,6 +74,7 @@ class Delivery extends Component
         if (!$variant) {
             $this->_complete($attempt, DeliveryAttemptModel::STATUS_CANCELLED, 'variant-unavailable', 'The variant is not available on the subscriber’s site.');
             $this->_refreshRun($run);
+            BackInStock::$plugin->getAvailability()->queueRunEvaluation($run);
             $this->_triggerAfterComplete($attempt, $run, $subscription);
 
             return;

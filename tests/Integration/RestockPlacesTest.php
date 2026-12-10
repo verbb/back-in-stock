@@ -1,0 +1,239 @@
+<?php
+
+use verbb\backinstock\BackInStock;
+use verbb\backinstock\events\SubscriptionMessageEvent;
+use verbb\backinstock\models\DeliveryAttempt as DeliveryAttemptModel;
+use verbb\backinstock\models\RestockRun as RestockRunModel;
+use verbb\backinstock\models\Settings;
+use verbb\backinstock\models\Subscription as SubscriptionModel;
+use verbb\backinstock\queue\jobs\EvaluateAvailability;
+use verbb\backinstock\records\DeliveryAttempt;
+use verbb\backinstock\services\Service;
+
+use craft\commerce\Plugin as Commerce;
+
+use Symfony\Component\Mailer\Transport;
+use yii\base\Event;
+use yii\queue\PushEvent;
+use yii\queue\Queue;
+
+uses(verbb\backinstock\tests\Integration\TestCase::class);
+
+/**
+ * Runs the callback and returns the availability evaluations it queued, without running them.
+ */
+function captureEvaluations(callable $callback): array
+{
+    $jobs = [];
+    $queue = Craft::$app->getQueue();
+    $handler = function(PushEvent $event) use (&$jobs): void {
+        if ($event->job instanceof EvaluateAvailability) {
+            $jobs[] = $event->job;
+        }
+    };
+    $queue->on(Queue::EVENT_BEFORE_PUSH, $handler);
+
+    try {
+        $callback();
+    } finally {
+        $queue->off(Queue::EVENT_BEFORE_PUSH, $handler);
+    }
+
+    return $jobs;
+}
+
+function selectedSubscriptionIds(int $runId): array
+{
+    return array_map('intval', DeliveryAttempt::find()->select('subscriptionId')->where(['runId' => $runId])->orderBy(['id' => SORT_ASC])->column());
+}
+
+function useStockMatchedSettings(): void
+{
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->notificationPolicy = Settings::NOTIFICATION_POLICY_STOCK_MATCHED;
+    $settings->subscribersPerUnit = 1;
+    $settings->batchSize = 1;
+    $settings->batchDelay = 90;
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    Craft::$app->getMailer()->setTransport(Transport::fromDsn('null://null'));
+}
+
+it('gives a place cancelled before its send to the next waiting customer', function() {
+    useStockMatchedSettings();
+    $variant = $this->createVariant();
+    $first = $this->createSubscription($variant, 'places-first@example.test');
+    $cancelled = $this->createSubscription($variant, 'places-cancelled@example.test');
+    $next = $this->createSubscription($variant, 'places-next@example.test');
+    $last = $this->createSubscription($variant, 'places-last@example.test');
+    $delivery = BackInStock::$plugin->getDelivery();
+
+    Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 2);
+    $run = BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+    $attempts = DeliveryAttempt::find()->where(['runId' => $run->id])->indexBy('subscriptionId')->all();
+
+    expect(selectedSubscriptionIds($run->id))->toBe([(int)$first->id, (int)$cancelled->id]);
+
+    // The second customer cancels through the emailed link before their batch is due.
+    BackInStock::$plugin->getSubscriptions()->cancel($cancelled);
+    $delivery->deliver((int)$attempts[$first->id]->id);
+    $jobs = captureEvaluations(fn() => $delivery->deliver((int)$attempts[$cancelled->id]->id));
+
+    expect($jobs)->toHaveCount(1);
+    $jobs[0]->execute(Craft::$app->getQueue());
+    $run->refresh();
+
+    expect(selectedSubscriptionIds($run->id))->toBe([(int)$first->id, (int)$cancelled->id, (int)$next->id])
+        ->and($run->selectedCount)->toBe(3)
+        ->and($run->status)->toBe(RestockRunModel::STATUS_EXHAUSTED);
+
+    // Two units still mean two places, so further evaluations leave the last customer waiting.
+    BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+    $run->refresh();
+
+    expect(DeliveryAttempt::find()->where(['runId' => $run->id])->count())->toBe(3)
+        ->and(DeliveryAttempt::find()->where(['subscriptionId' => $last->id])->exists())->toBeFalse()
+        ->and($attempts[$cancelled->id]->refresh() && $attempts[$cancelled->id]->errorCode === 'subscription-inactive')->toBeTrue();
+});
+
+it('keeps the place of a send a listener cancelled', function() {
+    useStockMatchedSettings();
+    $variant = $this->createVariant();
+    $first = $this->createSubscription($variant, 'listener-first@example.test');
+    $skipped = $this->createSubscription($variant, 'listener-skipped@example.test');
+    $this->createSubscription($variant, 'listener-next@example.test');
+    $delivery = BackInStock::$plugin->getDelivery();
+    $handler = function(SubscriptionMessageEvent $event) use ($skipped): void {
+        if ((int)$event->subscription->id === (int)$skipped->id) {
+            $event->isValid = false;
+        }
+    };
+
+    Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 2);
+    $run = BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+    $attempts = DeliveryAttempt::find()->where(['runId' => $run->id])->indexBy('subscriptionId')->all();
+    Event::on(Service::class, Service::EVENT_BEFORE_SEND_SUBSCRIPTION_MESSAGE, $handler);
+
+    try {
+        $delivery->deliver((int)$attempts[$first->id]->id);
+        $jobs = captureEvaluations(fn() => $delivery->deliver((int)$attempts[$skipped->id]->id));
+    } finally {
+        Event::off(Service::class, Service::EVENT_BEFORE_SEND_SUBSCRIPTION_MESSAGE, $handler);
+    }
+
+    BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+
+    expect($jobs)->toBeEmpty()
+        ->and($attempts[$skipped->id]->refresh() && $attempts[$skipped->id]->errorCode === 'send-cancelled')->toBeTrue()
+        ->and(selectedSubscriptionIds($run->id))->toBe([(int)$first->id, (int)$skipped->id]);
+});
+
+it('selects a waiting customer again once a product disabled before their send is back', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->notificationPolicy = Settings::NOTIFICATION_POLICY_ALL;
+    $settings->batchSize = 1;
+    $settings->batchDelay = 90;
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    Craft::$app->getMailer()->setTransport(Transport::fromDsn('null://null'));
+    $variant = $this->createVariant();
+    $first = $this->createSubscription($variant, 'disabled-first@example.test');
+    $second = $this->createSubscription($variant, 'disabled-second@example.test');
+    $availability = BackInStock::$plugin->getAvailability();
+    $delivery = BackInStock::$plugin->getDelivery();
+    $elements = Craft::$app->getElements();
+
+    Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 4);
+    $run = $availability->evaluate((int)$variant->id, (int)$variant->siteId);
+    $attempts = DeliveryAttempt::find()->where(['runId' => $run->id])->indexBy('subscriptionId')->all();
+    $delivery->deliver((int)$attempts[$first->id]->id);
+
+    $product = $variant->getOwner();
+    $product->enabled = false;
+    expect($elements->saveElement($product))->toBeTrue();
+
+    // With the product disabled everywhere, there's no site to evaluate the released place on yet.
+    $jobs = captureEvaluations(fn() => $delivery->deliver((int)$attempts[$second->id]->id));
+    expect($jobs)->toBeEmpty()
+        ->and($attempts[$second->id]->refresh() && $attempts[$second->id]->errorCode === 'variant-unavailable')->toBeTrue();
+
+    $product->enabled = true;
+    expect($elements->saveElement($product))->toBeTrue();
+    $availability->evaluate((int)$variant->id, (int)$variant->siteId);
+    $retry = DeliveryAttempt::find()->where(['runId' => $run->id, 'subscriptionId' => $second->id, 'attemptNumber' => 2])->one();
+
+    expect($retry)->not->toBeNull()
+        ->and($retry->status)->toBe(DeliveryAttemptModel::STATUS_PENDING);
+
+    $delivery->deliver((int)$retry->id);
+    $second->refresh();
+    $run->refresh();
+
+    expect($second->state)->toBe(SubscriptionModel::STATE_NOTIFIED)
+        ->and($run->selectedCount)->toBe(2)
+        ->and($run->sentCount)->toBe(2)
+        ->and($run->cancelledCount)->toBe(0);
+});
+
+it('gives a stock-matched place back to its customer once a product disabled before their send is enabled', function() {
+    useStockMatchedSettings();
+    $variant = $this->createVariant();
+    $first = $this->createSubscription($variant, 'stock-disabled-first@example.test');
+    $second = $this->createSubscription($variant, 'stock-disabled-second@example.test');
+    $third = $this->createSubscription($variant, 'stock-disabled-third@example.test');
+    $delivery = BackInStock::$plugin->getDelivery();
+    $elements = Craft::$app->getElements();
+
+    Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 2);
+    $run = BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+    $attempts = DeliveryAttempt::find()->where(['runId' => $run->id])->indexBy('subscriptionId')->all();
+    $delivery->deliver((int)$attempts[$first->id]->id);
+
+    $product = $variant->getOwner();
+    $product->enabled = false;
+    expect($elements->saveElement($product))->toBeTrue();
+    $delivery->deliver((int)$attempts[$second->id]->id);
+
+    // Enabling the product queues its own evaluations, which give the place back to the customer who waited longest.
+    $product->enabled = true;
+    $jobs = captureEvaluations(fn() => expect($elements->saveElement($product))->toBeTrue());
+    expect($jobs)->not->toBeEmpty();
+
+    foreach ($jobs as $job) {
+        $job->execute(Craft::$app->getQueue());
+    }
+
+    expect(selectedSubscriptionIds($run->id))->toBe([(int)$first->id, (int)$second->id, (int)$second->id])
+        ->and(DeliveryAttempt::find()->where(['subscriptionId' => $third->id])->exists())->toBeFalse();
+});
+
+it('queues one refill for places released together, and none under Notify All', function() {
+    useStockMatchedSettings();
+    $variant = $this->createVariant();
+    $subscriptions = [];
+
+    foreach (['a', 'b', 'c', 'd'] as $name) {
+        $subscriptions[$name] = $this->createSubscription($variant, "refill-$name@example.test");
+    }
+
+    Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 3);
+    $run = BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+    $attempts = DeliveryAttempt::find()->where(['runId' => $run->id])->indexBy('subscriptionId')->all();
+    BackInStock::$plugin->getSubscriptions()->cancel($subscriptions['a']);
+    BackInStock::$plugin->getSubscriptions()->cancel($subscriptions['b']);
+
+    $jobs = captureEvaluations(function() use ($attempts, $subscriptions): void {
+        BackInStock::$plugin->getDelivery()->deliver((int)$attempts[$subscriptions['a']->id]->id);
+        BackInStock::$plugin->getDelivery()->deliver((int)$attempts[$subscriptions['b']->id]->id);
+    });
+
+    expect($jobs)->toHaveCount(1);
+    $jobs[0]->execute(Craft::$app->getQueue());
+
+    expect(selectedSubscriptionIds($run->id))->toBe([(int)$subscriptions['a']->id, (int)$subscriptions['b']->id, (int)$subscriptions['c']->id, (int)$subscriptions['d']->id]);
+
+    $run->refresh();
+    $run->notificationPolicy = Settings::NOTIFICATION_POLICY_ALL;
+    Craft::$app->getCache()->delete('back-in-stock:refill:' . $run->id);
+    expect(captureEvaluations(fn() => BackInStock::$plugin->getAvailability()->queueRunEvaluation($run)))->toBeEmpty();
+});

@@ -16,11 +16,13 @@ use verbb\backinstock\records\Subscription;
 
 use Craft;
 use craft\base\Component;
+use craft\db\Query;
 use craft\helpers\Db;
 
 use DateTime;
 use Throwable;
 use yii\db\ActiveQuery;
+use yii\db\Expression;
 use yii\db\IntegrityException;
 
 use craft\commerce\elements\Product;
@@ -37,6 +39,8 @@ class Availability extends Component
     private const SELECTION_MUTEX_PREFIX = 'back-in-stock:select-recipients:';
     private const SELECTION_LOCK_TIMEOUT = 60;
     private const SELECTION_RETRY_DELAY = 30;
+    private const REFILL_CACHE_PREFIX = 'back-in-stock:refill:';
+    private const REFILL_DELAY = 30;
 
 
     // Public Methods
@@ -130,6 +134,38 @@ class Availability extends Component
         }
 
         return $run;
+    }
+
+    /**
+     * Queues an evaluation of an open restock, so a place released by a cancelled send goes to the next waiting
+     * subscriber. One site where the variant is live is enough, because selection covers every live site in the store.
+     */
+    public function queueRunEvaluation(RestockRun $run): void
+    {
+        // Only a stock-matched limit leaves anyone waiting for a place. Without tracked stock, everyone is selected.
+        if (!$run->availabilityKey || $run->notificationPolicy !== Settings::NOTIFICATION_POLICY_STOCK_MATCHED || $run->observedStock === null) {
+            return;
+        }
+
+        // A product disabled or a batch of requests expired can cancel many sends at once. One delayed evaluation sees
+        // every place released before it runs, so later cancels in the window don't queue another.
+        if (!Craft::$app->getCache()->add(self::REFILL_CACHE_PREFIX . $run->id, true, self::REFILL_DELAY)) {
+            return;
+        }
+
+        $stores = Commerce::getInstance()->getStores();
+        $store = $stores->getStoreById((int)$run->storeId);
+
+        foreach ($store ? $stores->getAllSitesForStore($store) : [] as $site) {
+            if (BackInStock::$plugin->getService()->getLiveVariant((int)$run->variantId, (int)$site->id)) {
+                Craft::$app->getQueue()->delay(self::REFILL_DELAY)->push(new EvaluateAvailability([
+                    'variantId' => (int)$run->variantId,
+                    'siteId' => (int)$site->id,
+                ]));
+
+                return;
+            }
+        }
     }
 
     public function reconcile(): array
@@ -233,6 +269,31 @@ class Availability extends Component
         $this->_closeRun(RestockRunModel::createAvailabilityKey($variantId, $store->id));
     }
 
+    /**
+     * Subscribers holding a place in the run: those whose latest attempt is still due, finished, or cancelled for a reason
+     * that keeps the place. The unique attempt number gives exactly one latest attempt per subscriber.
+     */
+    private function _heldPlacesQuery(RestockRun $run): Query
+    {
+        $latestAttemptNumbers = (new Query())
+            ->select(['subscriptionId', 'attemptNumber' => new Expression('MAX([[attemptNumber]])')])
+            ->from(DeliveryAttempt::tableName())
+            ->where(['runId' => $run->id])
+            ->groupBy(['subscriptionId']);
+
+        return (new Query())
+            ->select(['attempts.subscriptionId'])
+            ->from(['attempts' => DeliveryAttempt::tableName()])
+            ->innerJoin(['latest' => $latestAttemptNumbers], '[[latest.subscriptionId]] = [[attempts.subscriptionId]] AND [[latest.attemptNumber]] = [[attempts.attemptNumber]]')
+            ->where(['attempts.runId' => $run->id])
+            // Written out so an attempt with no error code still counts as holding its place.
+            ->andWhere(['or',
+                ['not', ['attempts.status' => DeliveryAttemptModel::STATUS_CANCELLED]],
+                ['attempts.errorCode' => null],
+                ['not in', 'attempts.errorCode', DeliveryAttemptModel::PLACE_RELEASING_CANCELS],
+            ]);
+    }
+
     private function _getLiveSiteIds(int $variantId, ActiveQuery $subscriptionQuery): array
     {
         $siteIds = (clone $subscriptionQuery)->select('siteId')->distinct()->column();
@@ -253,12 +314,12 @@ class Availability extends Component
         // Subscribers on a site without the product can't be sent anything yet, so they shouldn't use up stock-matched places.
         $eligibleQuery->andWhere(['siteId' => $this->_getLiveSiteIds($run->variantId, $eligibleQuery)]);
 
-        // Selected subscribers stay active until delivery, so exclude them or repeat evaluations count them twice.
-        $eligibleQuery->andWhere(['not in', 'id', DeliveryAttempt::find()->select('subscriptionId')->where(['runId' => $run->id])]);
+        // Selected subscribers stay active until delivery, so exclude those holding a place or repeat evaluations count
+        // them twice. A subscriber whose place was released can be selected again while they're still waiting.
+        $heldPlaces = $this->_heldPlacesQuery($run);
+        $eligibleQuery->andWhere(['not in', 'id', $heldPlaces]);
         $eligibleCount = (int)$eligibleQuery->count();
-        $alreadySelected = (int)DeliveryAttempt::find()
-            ->where(['runId' => $run->id, 'attemptNumber' => 1])
-            ->count();
+        $alreadySelected = (int)(clone $heldPlaces)->count();
         $selectionLimit = RecipientSelection::selectionLimit(
             $run->notificationPolicy,
             $stock !== null,
@@ -283,13 +344,21 @@ class Availability extends Component
         $now = new DateTime();
         $selectedSubscriptions = [];
 
+        // Attempt numbers are unique per subscriber in a run, so a subscriber selected again continues their numbering.
+        $nextAttemptNumbers = (new Query())
+            ->select(['subscriptionId', 'attemptNumber' => new Expression('MAX([[attemptNumber]]) + 1')])
+            ->from(DeliveryAttempt::tableName())
+            ->where(['runId' => $run->id, 'subscriptionId' => array_map(fn(Subscription $subscription) => $subscription->id, $subscriptions)])
+            ->groupBy(['subscriptionId'])
+            ->pairs();
+
         foreach ($subscriptions as $index => $subscription) {
             $batch = intdiv($alreadySelected + $index, $settings->batchSize);
             $dueAt = (clone $now)->modify('+' . ($batch * $settings->batchDelay) . ' seconds');
             $attempt = new DeliveryAttempt([
                 'runId' => $run->id,
                 'subscriptionId' => $subscription->id,
-                'attemptNumber' => 1,
+                'attemptNumber' => (int)($nextAttemptNumbers[$subscription->id] ?? 1),
                 'status' => DeliveryAttemptModel::STATUS_PENDING,
                 'dueAt' => Db::prepareDateForDb($dueAt),
             ]);
@@ -308,7 +377,7 @@ class Availability extends Component
         $run->selectedCount = (int)DeliveryAttempt::find()
             ->where(['runId' => $run->id, 'attemptNumber' => 1])
             ->count();
-        $run->status = $run->selectedCount >= $eligibleCount + $alreadySelected ? RestockRunModel::STATUS_COMPLETED : RestockRunModel::STATUS_EXHAUSTED;
+        $run->status = (int)$this->_heldPlacesQuery($run)->count() >= $eligibleCount + $alreadySelected ? RestockRunModel::STATUS_COMPLETED : RestockRunModel::STATUS_EXHAUSTED;
         $run->nextBatchAt = DeliveryAttempt::find()
             ->select('dueAt')
             ->where(['runId' => $run->id, 'status' => DeliveryAttemptModel::STATUS_PENDING])
