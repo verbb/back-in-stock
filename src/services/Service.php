@@ -128,6 +128,28 @@ class Service extends Component
         return $queued;
     }
 
+    /**
+     * Evaluates every variant someone is waiting for or that has a restock under way, for changes that can make any of
+     * them available or unavailable without a stock change. The jobs read stock when they run, so no sell-out is passed
+     * on, as the settings in this request may not be the ones in effect yet.
+     */
+    public function queueWaitingEvaluations(): int
+    {
+        $variantIds = Subscription::find()
+            ->select('variantId')
+            ->distinct()
+            ->where(['state' => SubscriptionModel::STATE_ACTIVE])
+            ->union(RestockRun::find()->select('variantId')->where(['not', ['availabilityKey' => null]]))
+            ->column();
+        $queued = 0;
+
+        foreach (array_unique(array_map('intval', $variantIds)) as $variantId) {
+            $queued += (int)$this->_queueDemandEvaluations($variantId);
+        }
+
+        return $queued;
+    }
+
     public function isVariantInStock(Variant $variant): bool
     {
         $settings = BackInStock::$plugin->getSettings();

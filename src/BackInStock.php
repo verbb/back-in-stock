@@ -5,12 +5,14 @@ use verbb\backinstock\base\PluginTrait;
 use verbb\backinstock\events\SubscriptionStateEvent;
 use verbb\backinstock\models\Settings;
 use verbb\backinstock\models\Subscription as SubscriptionModel;
+use verbb\backinstock\queue\jobs\EvaluateWaitingVariants;
 use verbb\backinstock\services\Subscriptions;
 use verbb\backinstock\variables\BackInStockVariable;
 
 use Craft;
 use craft\base\Element;
 use craft\base\Plugin;
+use craft\events\ConfigEvent;
 use craft\events\ModelEvent;
 use craft\events\RegisterEmailMessagesEvent;
 use craft\events\RegisterUrlRulesEvent;
@@ -19,6 +21,7 @@ use craft\helpers\UrlHelper;
 use craft\web\twig\variables\CraftVariable;
 use craft\web\UrlManager;
 use craft\services\Gc;
+use craft\services\ProjectConfig;
 use craft\services\SystemMessages;
 use craft\services\UserPermissions;
 
@@ -189,6 +192,30 @@ class BackInStock extends Plugin
         Event::on(Product::class, Element::EVENT_AFTER_RESTORE, function(Event $event) {
             $this->getService()->queueProductEvaluations($event->sender);
         });
+
+        // These settings decide whether a variant counts as available, and saving them changes no stock. Project config
+        // covers a save in the control panel and settings applied on deploy, where nothing else runs.
+        // Settings aren't in project config until they're first saved, which adds them instead.
+        $evaluateOnAvailabilityChange = function(ConfigEvent $event) {
+            $overridden = Craft::$app->getConfig()->getConfigFromFile($this->handle);
+            $defaults = new Settings();
+
+            foreach (['stockThreshold' => 'intval', 'includeAvailableForPurchase' => 'boolval'] as $name => $cast) {
+                // A config file setting stays in effect whatever is saved.
+                if (array_key_exists($name, $overridden)) {
+                    continue;
+                }
+
+                if ($cast($event->oldValue[$name] ?? $defaults->$name) !== $cast($event->newValue[$name] ?? $defaults->$name)) {
+                    Craft::$app->getQueue()->push(new EvaluateWaitingVariants());
+
+                    return;
+                }
+            }
+        };
+        Craft::$app->getProjectConfig()
+            ->onAdd(ProjectConfig::PATH_PLUGINS . '.' . $this->handle . '.settings', $evaluateOnAvailabilityChange)
+            ->onUpdate(ProjectConfig::PATH_PLUGINS . '.' . $this->handle . '.settings', $evaluateOnAvailabilityChange);
 
         // Keeps retention and stalled-delivery recovery working on sites that never schedule the reconcile command.
         Event::on(Gc::class, Gc::EVENT_RUN, function() {
