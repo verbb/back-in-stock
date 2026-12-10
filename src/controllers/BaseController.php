@@ -22,6 +22,14 @@ use craft\commerce\elements\Variant;
 
 class BaseController extends Controller
 {
+    // Constants
+    // =========================================================================
+
+    // ID columns are signed 32-bit integers. PostgreSQL rejects a larger value with a database error instead of
+    // matching nothing, so request IDs above it are treated as invalid before any lookup.
+    private const MAX_ID = 2147483647;
+
+
     // Properties
     // =========================================================================
 
@@ -48,8 +56,8 @@ class BaseController extends Controller
         $session = Craft::$app->getSession();
 
         $log = new Log();
-        // The property is typed, so anything but a positive integer has to reach validation as missing.
-        $log->variantId = filter_var($this->request->getParam('variantId'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: null;
+        // The property is typed, so anything but a positive integer within the ID column's range reaches validation as missing.
+        $log->variantId = filter_var($this->request->getParam('variantId'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => self::MAX_ID]]) ?: null;
         $email = $this->request->getParam('email');
         $log->email = is_string($email) ? $email : null;
         $log->setOptionsFromRequest($this->request->getParam('options'));
@@ -133,9 +141,9 @@ class BaseController extends Controller
 
     public function actionVerify(): Response
     {
-        $id = $this->request->getRequiredParam('id');
+        $id = filter_var($this->request->getRequiredParam('id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => self::MAX_ID]]);
         $token = $this->request->getRequiredParam('verificationToken');
-        $verified = is_numeric($id) && is_string($token) && BackInStock::$plugin->getSubscriptions()->verify((int)$id, $token);
+        $verified = $id !== false && is_string($token) && BackInStock::$plugin->getSubscriptions()->verify($id, $token);
         $message = $verified
             ? Craft::t('craft-commerce-back-in-stock', 'Your back-in-stock notification is confirmed.')
             : Craft::t('craft-commerce-back-in-stock', 'This verification link is invalid or has expired.');

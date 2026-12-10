@@ -35,6 +35,12 @@ class DashboardController extends Controller
     // Constants
     // =========================================================================
 
+    // ID columns are signed 32-bit integers. PostgreSQL rejects a value outside that range with a database error
+    // instead of matching nothing, so request IDs outside it are treated as IDs that don't exist.
+    private const MAX_ID = 2147483647;
+
+    private const MIN_ID = -2147483648;
+
     private const PRODUCT_DETAIL_PAGE_SIZE = 50;
 
     private const PRODUCT_TABLE_PAGE_SIZE = 100;
@@ -42,6 +48,23 @@ class DashboardController extends Controller
 
     // Public Methods
     // =========================================================================
+
+    public function bindActionParams($action, $params): array
+    {
+        $args = parent::bindActionParams($action, $params);
+
+        // URL rules only check that route IDs are digits, and the table actions take theirs from the action URL's query,
+        // where Yii accepts any integer, including negative ones.
+        foreach (['variantId' => 'Product demand not found.', 'runId' => 'Run not found.'] as $name => $message) {
+            $id = $this->actionParams[$name] ?? null;
+
+            if (is_int($id) && ($id > self::MAX_ID || $id < self::MIN_ID)) {
+                throw new NotFoundHttpException(Craft::t('craft-commerce-back-in-stock', $message));
+            }
+        }
+
+        return $args;
+    }
 
     public function actionOverview(): Response
     {
@@ -497,7 +520,8 @@ class DashboardController extends Controller
         $this->requireAcceptsJson();
         $this->requirePermission(BackInStock::PERMISSION_MANAGE_SUBSCRIPTIONS);
 
-        $subscription = BackInStock::$plugin->getSubscriptions()->getById($this->_getPositiveIntegerParam('subscriptionId', 0));
+        $subscriptionId = $this->_getPositiveIntegerParam('subscriptionId', 0);
+        $subscription = $subscriptionId <= self::MAX_ID ? BackInStock::$plugin->getSubscriptions()->getById($subscriptionId) : null;
 
         if (!$subscription) {
             throw new NotFoundHttpException(Craft::t('craft-commerce-back-in-stock', 'Subscription not found.'));
@@ -512,7 +536,8 @@ class DashboardController extends Controller
         $this->requirePostRequest();
         $this->requirePermission(BackInStock::PERMISSION_MANAGE_NOTIFICATIONS);
 
-        $run = RestockRun::findOne($this->_getPositiveIntegerParam('runId', 0));
+        $runId = $this->_getPositiveIntegerParam('runId', 0);
+        $run = $runId <= self::MAX_ID ? RestockRun::findOne($runId) : null;
 
         if (!$run) {
             throw new NotFoundHttpException(Craft::t('craft-commerce-back-in-stock', 'Run not found.'));
@@ -671,7 +696,8 @@ class DashboardController extends Controller
                 ->select('v.id')->distinct()
                 ->from(['v' => '{{%commerce_variants}}'])
                 ->innerJoin(['p' => '{{%commerce_products}}'], '[[p.id]] = [[v.primaryOwnerId]]')
-                ->where(['p.typeId' => $typeId]);
+                // No product type can have a larger ID, so it matches nothing like any other unknown type.
+                ->where($typeId <= self::MAX_ID ? ['p.typeId' => $typeId] : '0 = 1');
             $totalQuery->andWhere(['in', 'variantId', $matchingTypeVariants]);
             $demandQuery->andWhere(['in', 'variantId', $matchingTypeVariants]);
         }
