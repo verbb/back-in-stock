@@ -43,3 +43,32 @@ it('indexes request UIDs for cancellation links, and the migration can run again
 
     expect(array_filter($indexedColumns(), fn(array $columns) => $columns === ['uid']))->toHaveCount(1);
 });
+
+it('shows the Overview’s newest activity without counting every entry', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    $variant = $this->createVariant();
+
+    foreach (range(1, 10) as $number) {
+        $this->createSubscription($variant, "overview-$number@example.test");
+    }
+
+    $controller = new DashboardController('dashboard', BackInStock::$plugin);
+    $activity = new ReflectionMethod($controller, '_activityData');
+    // Craft profiles every query in dev mode, so the logger's count shows which queries ran.
+    $queriesFor = function(callable $callback): array {
+        $before = Yii::getLogger()->getDbProfiling()[0];
+        $result = $callback();
+
+        return [$result, Yii::getLogger()->getDbProfiling()[0] - $before];
+    };
+    [$paged, $pagedQueries] = $queriesFor(fn() => $activity->invoke($controller, 1, 8));
+    [$overview, $overviewQueries] = $queriesFor(fn() => $activity->invoke($controller, 1, 8, 0, null, false, false));
+
+    expect($overview['entries'])->toEqual($paged['entries'])
+        ->and($overview['entries'])->toHaveCount(8)
+        ->and($overview['total'])->toBeNull()
+        ->and($paged['total'])->toBeGreaterThanOrEqual(10)
+        ->and($overviewQueries)->toBeLessThan($pagedQueries);
+});

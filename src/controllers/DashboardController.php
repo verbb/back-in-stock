@@ -91,7 +91,7 @@ class DashboardController extends Controller
             'counts' => $counts,
             'reviewUrl' => $reviewUrl,
             'products' => $this->_productRows(true, 0, 8),
-            'activity' => $this->_activityData(1, 8)['entries'],
+            'activity' => $this->_activityData(1, 8, withTotals: false)['entries'],
         ]);
     }
 
@@ -1046,7 +1046,11 @@ class DashboardController extends Controller
         ], $rows);
     }
 
-    private function _activityData(int $page, int $pageSize, int $variantId = 0, ?string $type = null, bool $attention = false): array
+    /**
+     * Without totals, only the first page is available. The totals count every subscription several times over, so the
+     * Overview, which shows only the newest entries, leaves them out.
+     */
+    private function _activityData(int $page, int $pageSize, int $variantId = 0, ?string $type = null, bool $attention = false, bool $withTotals = true): array
     {
         // Each subscription becomes one entry per timestamp below, so the newest page*pageSize events can only come from
         // the page*pageSize subscriptions with the newest event. dateUpdated can't stand in for that, because saves that
@@ -1073,18 +1077,26 @@ class DashboardController extends Controller
 
         $includeSubscriptions = !$attention && $type !== 'notification';
         $includeRuns = $type !== 'subscription';
-        $subscriptionTotal = $includeSubscriptions ? (int)$subscriptionQuery->count() : 0;
+        $total = null;
+        $pageCount = 1;
 
-        if ($includeSubscriptions) {
-            foreach (['verifiedAt', 'notifiedAt', 'cancelledAt', 'expiredAt'] as $timestamp) {
-                $subscriptionTotal += (int)(clone $subscriptionQuery)->andWhere(['not', [$timestamp => null]])->count();
+        if (!$withTotals) {
+            $page = 1;
+        } else {
+            $subscriptionTotal = $includeSubscriptions ? (int)$subscriptionQuery->count() : 0;
+
+            if ($includeSubscriptions) {
+                foreach (['verifiedAt', 'notifiedAt', 'cancelledAt', 'expiredAt'] as $timestamp) {
+                    $subscriptionTotal += (int)(clone $subscriptionQuery)->andWhere(['not', [$timestamp => null]])->count();
+                }
             }
+
+            $runTotal = $includeRuns ? (int)$runQuery->count() : 0;
+            $total = $subscriptionTotal + $runTotal;
+            $pageCount = max(1, (int)ceil($total / $pageSize));
+            $page = min(max(1, $page), $pageCount);
         }
 
-        $runTotal = $includeRuns ? (int)$runQuery->count() : 0;
-        $total = $subscriptionTotal + $runTotal;
-        $pageCount = max(1, (int)ceil($total / $pageSize));
-        $page = min(max(1, $page), $pageCount);
         $fetchLimit = $page * $pageSize;
         $subscriptions = $includeSubscriptions ? $subscriptionQuery->limit($fetchLimit)->all() : [];
         $runs = $includeRuns ? $runQuery->limit($fetchLimit)->all() : [];

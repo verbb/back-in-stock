@@ -5,6 +5,7 @@
 ### Changed
 - Improved the performance of sending back-in-stock notifications for large restocks, which recounted every delivery attempt in the notification after each email.
 - Improved the performance of cancellation links on stores with a large request history.
+- Improved the performance of the Overview on stores with a large request history.
 
 ### Fixed
 - Fixed notification requests failing when a template passes an empty `options` hash through `json_encode`.
