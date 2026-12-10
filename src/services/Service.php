@@ -5,6 +5,7 @@ use verbb\backinstock\BackInStock;
 use verbb\backinstock\events\SubscriptionMessageEvent;
 use verbb\backinstock\models\Log;
 use verbb\backinstock\models\Inventory;
+use verbb\backinstock\models\RestockRun as RestockRunModel;
 use verbb\backinstock\models\Settings;
 use verbb\backinstock\models\Subscription as SubscriptionModel;
 use verbb\backinstock\queue\jobs\SendEmailNotification;
@@ -57,14 +58,14 @@ class Service extends Component
     {
         $variantId = $event->updateInventoryLevel->getInventoryItem()?->purchasableId;
 
-        return $variantId && $this->_queueDemandEvaluations((int)$variantId);
+        return $variantId && $this->_queueDemandEvaluations((int)$variantId, true);
     }
 
     public function checkInventoryMovement(InventoryMovementEvent $event): bool
     {
         $variantId = $event->inventoryMovement->getInventoryItem()?->purchasableId;
 
-        return $variantId && $this->_queueDemandEvaluations((int)$variantId);
+        return $variantId && $this->_queueDemandEvaluations((int)$variantId, true);
     }
 
     public function syncVariantStockState(Variant $variant): bool
@@ -88,9 +89,21 @@ class Service extends Component
             return false;
         }
 
+        // As with inventory changes, a sell-out seen in a saved custom stock field or availability has to reach the job.
+        $soldOutRunId = null;
+        $storeId = Commerce::getInstance()->getStores()->getStoreBySiteId($variant->siteId)?->id;
+
+        if ($storeId && !$this->isVariantInStock($variant)) {
+            $soldOutRunId = RestockRun::find()
+                ->select('id')
+                ->where(['availabilityKey' => RestockRunModel::createAvailabilityKey($variant->id, $storeId)])
+                ->scalar() ?: null;
+        }
+
         Craft::$app->getQueue()->push(new EvaluateAvailability([
             'variantId' => $variant->id,
             'siteId' => $variant->siteId,
+            'soldOutRunId' => $soldOutRunId ? (int)$soldOutRunId : null,
         ]));
 
         return true;
@@ -505,26 +518,41 @@ class Service extends Component
      * Inventory events aren't tied to a site, and the current site says nothing about which stores the change affects.
      * Every completed order moves stock, so this also queues nothing unless a subscriber or an open run depends on the result.
      */
-    private function _queueDemandEvaluations(int $variantId): bool
+    private function _queueDemandEvaluations(int $variantId, bool $observeSellOut = false): bool
     {
         $siteIds = Subscription::find()
             ->select('siteId')
             ->distinct()
             ->where(['variantId' => $variantId, 'state' => SubscriptionModel::STATE_ACTIVE])
             ->column();
-        $openStoreIds = RestockRun::find()
-            ->select('storeId')
+        $openRunIds = RestockRun::find()
+            ->select(['id', 'storeId'])
             ->where(['variantId' => $variantId])
             ->andWhere(['not', ['availabilityKey' => null]])
+            ->indexBy('storeId')
             ->column();
         $stores = Commerce::getInstance()->getStores();
+        $soldOutRunIds = [];
 
         // A run with nobody left waiting still has to close when its store sells out.
-        foreach ($openStoreIds as $storeId) {
+        foreach ($openRunIds as $storeId => $runId) {
             $store = $stores->getStoreById((int)$storeId);
 
-            if ($store) {
-                array_push($siteIds, ...$stores->getAllSitesForStore($store)->pluck('id')->all());
+            if (!$store) {
+                continue;
+            }
+
+            $storeSiteIds = $stores->getAllSitesForStore($store)->pluck('id')->all();
+            array_push($siteIds, ...$storeSiteIds);
+
+            // A sell-out has to reach the job, because stock can come back before the queue runs and the job would
+            // then reuse the old restock, whose places are already used up.
+            if ($observeSellOut && $storeSiteIds) {
+                $variant = Variant::find()->id($variantId)->siteId($storeSiteIds)->status(null)->one();
+
+                if ($variant && !$this->isVariantInStock($variant)) {
+                    $soldOutRunIds[(int)$storeId] = (int)$runId;
+                }
             }
         }
 
@@ -534,6 +562,7 @@ class Service extends Component
             Craft::$app->getQueue()->push(new EvaluateAvailability([
                 'variantId' => $variantId,
                 'siteId' => $siteId,
+                'soldOutRunId' => $soldOutRunIds[$stores->getStoreBySiteId($siteId)?->id] ?? null,
             ]));
         }
 

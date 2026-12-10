@@ -168,6 +168,18 @@ class Availability extends Component
         }
     }
 
+    /**
+     * Closes a restock that was seen to sell out, unless it has already closed.
+     */
+    public function closeSoldOutRun(int $runId): void
+    {
+        $run = RestockRun::findOne($runId);
+
+        if ($run?->availabilityKey) {
+            $this->_closeRun($run->availabilityKey, $run->id);
+        }
+    }
+
     public function reconcile(): array
     {
         $subscriptions = Subscription::find()
@@ -219,7 +231,7 @@ class Availability extends Component
     // Private Methods
     // =========================================================================
 
-    private function _closeRun(string $availabilityKey): void
+    private function _closeRun(string $availabilityKey, ?int $runId = null): void
     {
         $now = Db::prepareDateForDb(new DateTime());
 
@@ -230,7 +242,7 @@ class Availability extends Component
         $locked = $mutex->acquire($lockName, self::SELECTION_LOCK_TIMEOUT);
 
         try {
-            foreach (RestockRun::find()->where(['availabilityKey' => $availabilityKey])->all() as $run) {
+            foreach (RestockRun::find()->where(['availabilityKey' => $availabilityKey])->andFilterWhere(['id' => $runId])->all() as $run) {
                 $run->lastEvaluatedAt = $now;
                 BackInStock::$plugin->getDelivery()->closeSoldOutRun($run);
             }

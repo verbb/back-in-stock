@@ -197,6 +197,94 @@ it('expires stale requests before reconcile selects recipients', function() {
         ->and(selectedSubscriptionIds($run->id))->toBe([(int)$waiting->id]);
 });
 
+it('starts a new restock when the variant sold out and came back before the queue ran', function() {
+    useStockMatchedSettings();
+    $variant = $this->createVariant();
+    $subscriptions = [];
+
+    foreach (['a', 'b', 'c', 'd', 'e', 'f'] as $name) {
+        $subscriptions[$name] = $this->createSubscription($variant, "sold-out-$name@example.test");
+    }
+
+    $inventory = Commerce::getInstance()->getInventory();
+    $delivery = BackInStock::$plugin->getDelivery();
+    $inventory->updatePurchasableInventoryLevel($variant, 3);
+    $run = BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+
+    foreach (DeliveryAttempt::find()->where(['runId' => $run->id])->all() as $attempt) {
+        $delivery->deliver((int)$attempt->id);
+    }
+
+    // The queue is held while the stock sells out and comes back.
+    $jobs = captureEvaluations(function() use ($inventory, $variant): void {
+        $inventory->updatePurchasableInventoryLevel($variant, 0);
+        $inventory->updatePurchasableInventoryLevel($variant, 3);
+    });
+
+    expect($jobs)->toHaveCount(2)
+        ->and($jobs[0]->soldOutRunId)->toBe((int)$run->id)
+        ->and($jobs[1]->soldOutRunId)->toBeNull();
+
+    foreach ($jobs as $job) {
+        $job->execute(Craft::$app->getQueue());
+    }
+
+    $run->refresh();
+    $restock = RestockRun::find()->where(['variantId' => $variant->id])->andWhere(['not', ['availabilityKey' => null]])->one();
+
+    expect($run->status)->toBe(RestockRunModel::STATUS_CLOSED)
+        ->and($run->sentCount)->toBe(3)
+        ->and($restock->id)->not->toBe($run->id)
+        ->and(selectedSubscriptionIds($restock->id))->toBe([(int)$subscriptions['d']->id, (int)$subscriptions['e']->id, (int)$subscriptions['f']->id]);
+});
+
+it('starts a new restock when the restock job runs before the sell-out job', function() {
+    useStockMatchedSettings();
+    $variant = $this->createVariant();
+    $subscriptions = [];
+
+    foreach (['a', 'b', 'c', 'd'] as $name) {
+        $subscriptions[$name] = $this->createSubscription($variant, "out-of-order-$name@example.test");
+    }
+
+    $inventory = Commerce::getInstance()->getInventory();
+    $inventory->updatePurchasableInventoryLevel($variant, 2);
+    $run = BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+
+    $jobs = captureEvaluations(function() use ($inventory, $variant): void {
+        $inventory->updatePurchasableInventoryLevel($variant, 0);
+        $inventory->updatePurchasableInventoryLevel($variant, 2);
+    });
+
+    foreach (array_reverse($jobs) as $job) {
+        $job->execute(Craft::$app->getQueue());
+    }
+
+    $restock = RestockRun::find()->where(['variantId' => $variant->id])->andWhere(['not', ['availabilityKey' => null]])->one();
+
+    expect($run->refresh() && $run->status === RestockRunModel::STATUS_CLOSED)->toBeTrue()
+        ->and(selectedSubscriptionIds($restock->id))->toBe([(int)$subscriptions['a']->id, (int)$subscriptions['b']->id]);
+});
+
+it('passes a sell-out seen when a variant is saved to the queued evaluation', function() {
+    useStockMatchedSettings();
+    $variant = $this->createVariant();
+    $this->createSubscription($variant, 'variant-save@example.test');
+    $this->createSubscription($variant, 'variant-save-waiting@example.test');
+    $inventory = Commerce::getInstance()->getInventory();
+    $inventory->updatePurchasableInventoryLevel($variant, 1);
+    $run = BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+    $service = BackInStock::$plugin->getService();
+    BackInStock::$plugin->getSettings()->includeAvailableForPurchase = true;
+
+    $inStock = captureEvaluations(fn() => $service->queueVariantEvaluation($variant));
+    $variant->availableForPurchase = false;
+    $soldOut = captureEvaluations(fn() => $service->queueVariantEvaluation($variant));
+
+    expect($inStock[0]->soldOutRunId)->toBeNull()
+        ->and($soldOut[0]->soldOutRunId)->toBe((int)$run->id);
+});
+
 it('gives a stock-matched place back to its customer once a product disabled before their send is enabled', function() {
     useStockMatchedSettings();
     $variant = $this->createVariant();
