@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.3.0 - 2026-12-11
 
 ### Changed
 - Improved the performance of sending back-in-stock notifications for large restocks, which recounted every delivery attempt in the notification after each email.
