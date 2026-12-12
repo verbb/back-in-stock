@@ -386,9 +386,23 @@ class Availability extends Component
             $selectedSubscriptions[] = $subscription;
         }
 
-        $run->selectedCount = (int)DeliveryAttempt::find()
+        $selectedCount = (int)DeliveryAttempt::find()
             ->where(['runId' => $run->id, 'attemptNumber' => 1])
             ->count();
+
+        // A sell-out closes the run without the lock if selection takes too long. Cancel what was added since, or it would
+        // be sent with the next restock.
+        if (!RestockRun::find()->where(['id' => $run->id, 'availabilityKey' => $run->availabilityKey])->exists()) {
+            if ($run->refresh()) {
+                $run->eligibleCount = max((int)$run->eligibleCount, $eligibleCount + $alreadySelected);
+                $run->selectedCount = $selectedCount;
+                BackInStock::$plugin->getDelivery()->closeSoldOutRun($run);
+            }
+
+            return;
+        }
+
+        $run->selectedCount = $selectedCount;
         $run->status = (int)$this->_heldPlacesQuery($run)->count() >= $eligibleCount + $alreadySelected ? RestockRunModel::STATUS_COMPLETED : RestockRunModel::STATUS_EXHAUSTED;
         $run->nextBatchAt = DeliveryAttempt::find()
             ->select('dueAt')

@@ -58,6 +58,8 @@ it('shows the Overview’s newest activity without counting every entry', functi
     $activity = new ReflectionMethod($controller, '_activityData');
     // Craft profiles every query in dev mode, so the logger's count shows which queries ran.
     $queriesFor = function(callable $callback): array {
+        // The logger empties itself once it's full, so start each count with it empty.
+        Yii::getLogger()->flush();
         $before = Yii::getLogger()->getDbProfiling()[0];
         $result = $callback();
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Fixed notifications queued while a product was selling out being sent with its next restock, beyond the stock-matched limit.
+
 ## 4.3.0 - 2026-12-11
 
 ### Changed

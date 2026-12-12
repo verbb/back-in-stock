@@ -82,6 +82,11 @@ class Delivery extends Component
 
         if (!BackInStock::$plugin->getService()->isVariantInStock($variant)) {
             $this->_complete($attempt, DeliveryAttemptModel::STATUS_CANCELLED, 'stock-unavailable', 'The variant was no longer available before delivery.');
+
+            // Takes the selection lock, so a selection under way can't add sends after the run closes. It skips a run that
+            // has already closed, as a retry's can be, so this attempt is counted afterwards.
+            BackInStock::$plugin->getAvailability()->closeSoldOutRun((int)$run->id);
+            $run->refresh();
             $this->closeSoldOutRun($run);
             $this->_triggerAfterComplete($attempt, $run, $subscription);
 
