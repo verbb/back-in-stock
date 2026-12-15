@@ -125,22 +125,33 @@ class Delivery extends Component
     {
         $now = Db::prepareDateForDb(new DateTime());
 
-        DeliveryAttempt::updateAll([
-            'status' => DeliveryAttemptModel::STATUS_CANCELLED,
-            'completedAt' => $now,
-            'errorCode' => 'stock-unavailable',
-            'errorMessage' => 'The variant was no longer available before delivery.',
-        ], ['runId' => $run->id, 'status' => DeliveryAttemptModel::STATUS_PENDING]);
+        // Callers can pass changes to save with the close, such as when the run was evaluated or how many were selected.
+        $changes = $run->getDirtyAttributes();
 
-        // A retry can run after the notification has already closed, and closing it again would move its finish time.
-        if ($run->status !== RestockRunModel::STATUS_CLOSED) {
-            $run->status = RestockRunModel::STATUS_CLOSED;
-            $run->availabilityKey = null;
-            $run->closedAt = $now;
-            $run->save(false);
-        }
+        $this->_withLockedRun($run->id, function(RestockRun $current) use ($now, $changes) {
+            $current->setAttributes($changes, false);
+            $cancelled = DeliveryAttempt::updateAll([
+                'status' => DeliveryAttemptModel::STATUS_CANCELLED,
+                'completedAt' => $now,
+                'errorCode' => 'stock-unavailable',
+                'errorMessage' => 'The variant was no longer available before delivery.',
+            ], ['runId' => $current->id, 'status' => DeliveryAttemptModel::STATUS_PENDING]);
 
-        $this->_refreshRun($run);
+            // A retry can run after the notification has already closed, and closing it again would move its finish time.
+            if ($this->_hasEnded($current)) {
+                $current->cancelledCount += $cancelled;
+            } else {
+                // Retention can remove details as soon as this transaction publishes the closed run.
+                $current->setAttributes($this->_countOutcomes($current->id), false);
+                $current->availabilityKey = null;
+                $current->closedAt = $now;
+            }
+
+            $current->status = RestockRunModel::STATUS_CLOSED;
+
+            $this->_saveSchedule($current);
+        });
+        $run->refresh();
     }
 
     /**
@@ -249,11 +260,29 @@ class Delivery extends Component
 
     private function _complete(DeliveryAttempt $attempt, string $status, ?string $code, ?string $message): void
     {
-        $attempt->status = $status;
-        $attempt->completedAt = Db::prepareDateForDb(new DateTime());
-        $attempt->errorCode = $code;
-        $attempt->errorMessage = $message ? mb_substr($message, 0, 1024) : null;
-        $attempt->save(false);
+        $this->_withLockedRun($attempt->runId, function(RestockRun $run) use ($attempt, $status, $code, $message) {
+            // A late worker can complete an attempt already recorded as unconfirmed by recovery.
+            $previous = DeliveryAttempt::find()->select('status')->where(['id' => $attempt->id])->scalar();
+
+            if (!in_array($previous, [DeliveryAttemptModel::STATUS_PROCESSING, DeliveryAttemptModel::STATUS_UNKNOWN], true)) {
+                return;
+            }
+
+            $attempt->status = $status;
+            $attempt->completedAt = Db::prepareDateForDb(new DateTime());
+            $attempt->errorCode = $code;
+            $attempt->errorMessage = $message ? mb_substr($message, 0, 1024) : null;
+            $attempt->save(false);
+
+            if ($this->_hasEnded($run) && $previous !== $status) {
+                if ($previous === DeliveryAttemptModel::STATUS_UNKNOWN) {
+                    $run->unknownCount = max(0, $run->unknownCount - 1);
+                }
+
+                $run->{$status . 'Count'}++;
+                $run->save(false);
+            }
+        });
     }
 
     private function _scheduleRetry(DeliveryAttempt $attempt, ?int $delay = null): bool
@@ -270,8 +299,19 @@ class Delivery extends Component
 
         // The unique attempt number stops a double-clicked retry from queueing two sends.
         try {
-            $retry->save(false);
+            $this->_withLockedRun($attempt->runId, function(RestockRun $run) use ($retry) {
+                $retry->save(false);
+
+                if ($this->_hasEnded($run)) {
+                    $run->failedCount = max(0, $run->failedCount - 1);
+                    $run->save(false);
+                }
+            });
         } catch (IntegrityException) {
+            return false;
+        }
+
+        if ($retry->getIsNewRecord()) {
             return false;
         }
 
@@ -306,25 +346,70 @@ class Delivery extends Component
 
     private function _refreshRun(RestockRun $run): void
     {
+        // Counting a large run takes a while, so it happens before the lock rather than holding up other sends.
+        $outcomes = $this->_hasEnded($run) ? null : $this->_countOutcomes($run->id);
+
+        $this->_withLockedRun($run->id, function(RestockRun $current) use ($outcomes) {
+            if ($outcomes !== null && !$this->_hasEnded($current)) {
+                $current->setAttributes($outcomes, false);
+            }
+
+            $this->_saveSchedule($current);
+        });
+        $run->refresh();
+    }
+
+    /**
+     * Serialise outcome changes with closing the run. Once closed, its totals include recipients whose details
+     * may have been removed. Only the recipient changing state may add to or subtract from those totals.
+     */
+    private function _withLockedRun(int $runId, callable $update): void
+    {
+        Craft::$app->getDb()->transaction(function() use ($runId, $update) {
+            $run = RestockRun::findBySql('SELECT * FROM ' . RestockRun::tableName() . ' WHERE [[id]] = :id FOR UPDATE', [':id' => $runId])->one();
+
+            if ($run) {
+                $update($run);
+            }
+        });
+    }
+
+    /**
+     * Retention only keeps a run's details while it has an availability key, so that decides whether its totals can
+     * still be recounted from the attempts.
+     */
+    private function _hasEnded(RestockRun $run): bool
+    {
+        return $run->availabilityKey === null;
+    }
+
+    private function _countOutcomes(int $runId): array
+    {
         // This runs after every send, so count each subscriber's latest attempt in the database rather than loading
         // the whole run each time. The unique attempt number gives exactly one latest attempt per subscriber.
         $latestAttemptNumbers = (new Query())
             ->select(['subscriptionId', 'attemptNumber' => new Expression('MAX([[attemptNumber]])')])
             ->from(DeliveryAttempt::tableName())
-            ->where(['runId' => $run->id])
+            ->where(['runId' => $runId])
             ->groupBy(['subscriptionId']);
         $outcomes = (new Query())
             ->select(['attempts.status', 'count' => new Expression('COUNT(*)')])
             ->from(['attempts' => DeliveryAttempt::tableName()])
             ->innerJoin(['latest' => $latestAttemptNumbers], '[[latest.subscriptionId]] = [[attempts.subscriptionId]] AND [[latest.attemptNumber]] = [[attempts.attemptNumber]]')
-            ->where(['attempts.runId' => $run->id])
+            ->where(['attempts.runId' => $runId])
             ->groupBy(['attempts.status'])
             ->pairs();
 
-        $run->sentCount = (int)($outcomes[DeliveryAttemptModel::STATUS_SENT] ?? 0);
-        $run->failedCount = (int)($outcomes[DeliveryAttemptModel::STATUS_FAILED] ?? 0);
-        $run->cancelledCount = (int)($outcomes[DeliveryAttemptModel::STATUS_CANCELLED] ?? 0);
-        $run->unknownCount = (int)($outcomes[DeliveryAttemptModel::STATUS_UNKNOWN] ?? 0);
+        return [
+            'sentCount' => (int)($outcomes[DeliveryAttemptModel::STATUS_SENT] ?? 0),
+            'failedCount' => (int)($outcomes[DeliveryAttemptModel::STATUS_FAILED] ?? 0),
+            'cancelledCount' => (int)($outcomes[DeliveryAttemptModel::STATUS_CANCELLED] ?? 0),
+            'unknownCount' => (int)($outcomes[DeliveryAttemptModel::STATUS_UNKNOWN] ?? 0),
+        ];
+    }
+
+    private function _saveSchedule(RestockRun $run): void
+    {
         $run->nextBatchAt = DeliveryAttempt::find()
             ->select('dueAt')
             ->where(['runId' => $run->id, 'status' => DeliveryAttemptModel::STATUS_PENDING])

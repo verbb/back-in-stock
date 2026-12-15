@@ -4,6 +4,7 @@
 
 ### Fixed
 - Fixed notifications queued while a product was selling out being sent with its next restock, beyond the stock-matched limit.
+- Fixed a closed notification losing the counts of recipients removed by completed history retention when its failed sends were retried or a late send finished.
 
 ## 4.3.0 - 2026-12-11
 
