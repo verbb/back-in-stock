@@ -6,13 +6,17 @@ use verbb\backinstock\events\SubscriptionStateEvent;
 use verbb\backinstock\models\Log;
 use verbb\backinstock\models\Subscription as SubscriptionModel;
 use verbb\backinstock\queue\jobs\SendSubscriptionMessage;
+use verbb\backinstock\records\DeliveryAttempt;
 use verbb\backinstock\records\Subscription;
 use verbb\backinstock\services\Subscriptions;
 
+use craft\commerce\Plugin as Commerce;
 use craft\helpers\Db;
 use craft\helpers\StringHelper;
 use craft\web\Request;
 use craft\web\Response;
+
+use Symfony\Component\Mailer\Transport;
 
 use yii\base\Event;
 use yii\queue\PushEvent;
@@ -73,7 +77,7 @@ it('tells a customer who opens their verification link again that the request is
         ->and(openVerificationLinkForResubmission((int)$subscription->id, $token))->toBe(['success' => true, 'message' => 'Your back-in-stock notification is already confirmed.'])
         ->and(openVerificationLinkForResubmission((int)$subscription->id, 'not-the-token'))->toBe(['success' => false, 'message' => 'This verification link is invalid or has expired.']);
 
-    // The link still only works within its window, and only while the request is waiting.
+    // The link still only works within its window, and not once the request has been cancelled.
     $subscription->refresh();
     $subscription->verificationExpiresAt = Db::prepareDateForDb((new DateTime())->modify('-1 minute'));
     $subscription->save(false);
@@ -87,6 +91,45 @@ it('tells a customer who opens their verification link again that the request is
 
     expect(openVerificationLinkForResubmission((int)$cancelled->id, $cancelledToken)['success'])->toBeFalse()
         ->and(Subscription::findOne($cancelled->id)->state)->toBe(SubscriptionModel::STATE_CANCELLED);
+});
+
+it('tells a customer who opens their verification link again after being notified that the request is already confirmed', function() {
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = true;
+    $settings->sendConfirmation = false;
+    $settings->batchDelay = 0;
+    $subscriptions = BackInStock::$plugin->getSubscriptions();
+    $variant = $this->createVariant();
+    $subscription = $this->createSubscription($variant, 'verify-notified@example.test');
+    $token = $subscriptions->prepareVerification($subscription);
+    Craft::$app->getMailer()->setTransport(Transport::fromDsn('null://null'));
+
+    expect(openVerificationLinkForResubmission((int)$subscription->id, $token))->toBe(['success' => true, 'message' => 'Your back-in-stock notification is confirmed.']);
+
+    // The product comes back and the customer is notified before they open the link again, as when a mail scanner
+    // opened it first.
+    Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 1);
+    $run = BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+    BackInStock::$plugin->getDelivery()->deliver((int)DeliveryAttempt::findOne(['runId' => $run->id, 'subscriptionId' => $subscription->id])->id);
+
+    expect(Subscription::findOne($subscription->id)->state)->toBe(SubscriptionModel::STATE_NOTIFIED)
+        ->and(openVerificationLinkForResubmission((int)$subscription->id, $token))->toBe(['success' => true, 'message' => 'Your back-in-stock notification is already confirmed.'])
+        ->and(openVerificationLinkForResubmission((int)$subscription->id, 'not-the-token'))->toBe(['success' => false, 'message' => 'This verification link is invalid or has expired.'])
+        ->and(Subscription::findOne($subscription->id)->state)->toBe(SubscriptionModel::STATE_NOTIFIED);
+
+    $subscription->refresh();
+    $subscription->verificationExpiresAt = Db::prepareDateForDb((new DateTime())->modify('-1 minute'));
+    $subscription->save(false);
+
+    expect(openVerificationLinkForResubmission((int)$subscription->id, $token)['success'])->toBeFalse();
+
+    // A request that expired has ended, as a cancelled one has.
+    $expired = $this->createSubscription($this->createVariant(), 'verify-expired@example.test');
+    $expiredToken = $subscriptions->prepareVerification($expired);
+    $subscriptions->verify((int)$expired->id, $expiredToken);
+    Subscription::updateAll(['state' => SubscriptionModel::STATE_EXPIRED], ['id' => $expired->id]);
+
+    expect(openVerificationLinkForResubmission((int)$expired->id, $expiredToken)['success'])->toBeFalse();
 });
 
 it('activates a pending request when the customer resubmits after verification was turned off', function() {

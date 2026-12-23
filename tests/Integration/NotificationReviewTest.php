@@ -103,6 +103,35 @@ it('retries failed sends on request and keeps a reviewed notification off the re
         ->and($delivery->needsReview($run))->toBeFalse();
 });
 
+it('returns a notification to review only when a send fails after the review in the same second', function(bool $accepted) {
+    $delivery = BackInStock::$plugin->getDelivery();
+    $variant = $this->createVariant();
+    $first = $this->createSubscription($variant, 'review-same-second-1@example.test');
+    $second = $this->createSubscription($variant, 'review-same-second-2@example.test');
+    Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 2);
+    $run = BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+    $attemptFor = fn(Subscription $subscription) => DeliveryAttempt::findOne(['runId' => $run->id, 'subscriptionId' => $subscription->id]);
+
+    // Stored dates have one-second precision. Starting at the top of a second puts the first failure, the review and
+    // the second send in the same one.
+    usleep(1_000_000 - (int)(fmod(microtime(true), 1) * 1_000_000));
+    deliverWithMailResult((int)$attemptFor($first)->id, false);
+    $delivery->markReviewed($run);
+    $reviewedAt = $run->reviewedAt;
+    deliverWithMailResult((int)$attemptFor($second)->id, $accepted);
+    $run->refresh();
+
+    expect($attemptFor($first)->completedAt)->toBe($reviewedAt)
+        ->and($attemptFor($second)->completedAt)->toBe($reviewedAt)
+        ->and($run->failedCount)->toBe($accepted ? 1 : 2)
+        // The earlier failure was reviewed, so only a failure after the review brings it back.
+        ->and($delivery->needsReview($run))->toBe(!$accepted)
+        ->and(reviewCountsFor($variant))->toBe($accepted ? null : ['failed' => 2, 'unknown' => 0]);
+})->with([
+    'a later failure' => [false],
+    'a later send' => [true],
+]);
+
 it('never retries unconfirmed sends or subscribers who are no longer waiting', function() {
     $delivery = BackInStock::$plugin->getDelivery();
     $variant = $this->createVariant();
@@ -209,7 +238,8 @@ it('counts each subscriber’s latest outcome without loading every attempt in t
     deliverWithMailResult($attemptFor('retry-failed'), false);
     deliverWithMailResult($attemptFor('retry-failed', 2), false);
     BackInStock::$plugin->getSubscriptions()->cancel($subscriptions['cancelled']);
-    DeliveryAttempt::updateAll(['status' => DeliveryAttemptModel::STATUS_UNKNOWN], ['id' => $attemptFor('unconfirmed')]);
+    DeliveryAttempt::updateAll(['status' => DeliveryAttemptModel::STATUS_PROCESSING, 'claimedAt' => '2026-01-01 00:00:00'], ['id' => $attemptFor('unconfirmed')]);
+    BackInStock::$plugin->getDelivery()->recoverStalled();
 
     // The counters must not need every attempt of the run in PHP, as a large run sends once per subscriber.
     $loaded = 0;
@@ -350,9 +380,9 @@ it('keeps retained totals when a send finishes after its notification closes', f
         ->and($attemptId($sent, 1))->toBe(0)
         ->and($run->sentCount)->toBe(1)
         ->and($run->failedCount)->toBe(0)
-        ->and($run->cancelledCount)->toBe(1);
+        ->and($run->cancelledCount)->toBe(2);
 
-    // The automatic retry finds the variant sold out.
+    // The automatic retry was cancelled with the notification's other waiting sends, so its job has nothing to do.
     deliverWithMailResult($attemptId($sending, 2), true);
     $run->refresh();
 
@@ -401,4 +431,39 @@ it('keeps retained totals when a late worker finishes a send recovery marked unc
     expect($run->sentCount)->toBe(2)
         ->and($run->unknownCount)->toBe(0)
         ->and($run->failedCount)->toBe(0);
+});
+
+it('stops asking for review in the title of a reviewed notification with failed and unconfirmed sends', function() {
+    $delivery = BackInStock::$plugin->getDelivery();
+    $variant = $this->createVariant();
+    $failed = $this->createSubscription($variant, 'mixed-failed@example.test');
+    $stalled = $this->createSubscription($variant, 'mixed-stalled@example.test');
+
+    Commerce::getInstance()->getInventory()->updatePurchasableInventoryLevel($variant, 2);
+    $run = BackInStock::$plugin->getAvailability()->evaluate((int)$variant->id, (int)$variant->siteId);
+    $attempt = fn($subscription) => DeliveryAttempt::findOne(['runId' => $run->id, 'subscriptionId' => $subscription->id]);
+    deliverWithMailResult((int)$attempt($failed)->id, false);
+
+    // A worker claimed the other send two hours ago and never reported back.
+    DeliveryAttempt::updateAll([
+        'status' => DeliveryAttemptModel::STATUS_PROCESSING,
+        'claimedAt' => Db::prepareDateForDb(new DateTime('-2 hours')),
+    ], ['id' => $attempt($stalled)->id]);
+    $delivery->recoverStalled();
+    $run->refresh();
+
+    $controller = new DashboardController('dashboard', BackInStock::$plugin);
+    $presentation = fn() => (new ReflectionMethod($controller, '_decorateRuns'))->invoke($controller, [RestockRun::findOne($run->id)])[0];
+    $activityTitle = fn() => (new ReflectionMethod($controller, '_activityData'))->invoke($controller, 1, 50, (int)$variant->id, 'notification')['entries'][0]['title'];
+
+    expect($run->failedCount)->toBe(1)
+        ->and($run->unknownCount)->toBe(1)
+        ->and($presentation()['title'])->toBe('Notifications need review')
+        ->and($presentation()['state'])->toBe('attention');
+
+    $delivery->markReviewed($run);
+
+    expect($presentation()['title'])->toBe('Some notifications failed to send or were unconfirmed')
+        ->and($presentation()['state'])->toBe('reviewed')
+        ->and($activityTitle())->toBe('Some notifications failed to send or were unconfirmed');
 });

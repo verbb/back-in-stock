@@ -8,7 +8,6 @@ use verbb\backinstock\models\DeliveryAttempt as DeliveryAttemptModel;
 use verbb\backinstock\models\RestockRun as RestockRunModel;
 use verbb\backinstock\models\Settings;
 use verbb\backinstock\models\Subscription as SubscriptionModel;
-use verbb\backinstock\queue\jobs\DeliverAttempt;
 use verbb\backinstock\queue\jobs\EvaluateAvailability;
 use verbb\backinstock\records\DeliveryAttempt;
 use verbb\backinstock\records\RestockRun;
@@ -17,7 +16,9 @@ use verbb\backinstock\records\Subscription;
 use Craft;
 use craft\base\Component;
 use craft\db\Query;
+use craft\helpers\DateTimeHelper;
 use craft\helpers\Db;
+use craft\models\Site;
 
 use DateTime;
 use Throwable;
@@ -156,7 +157,8 @@ class Availability extends Component
         $stores = Commerce::getInstance()->getStores();
         $store = $stores->getStoreById((int)$run->storeId);
 
-        foreach ($store ? $stores->getAllSitesForStore($store) : [] as $site) {
+        // Outside the console and the control panel, Craft leaves disabled sites out, so they appear as nulls in the list.
+        foreach ($store ? $stores->getAllSitesForStore($store)->filter() : [] as $site) {
             if (BackInStock::$plugin->getService()->getLiveVariant((int)$run->variantId, (int)$site->id)) {
                 Craft::$app->getQueue()->delay(self::REFILL_DELAY)->push(new EvaluateAvailability([
                     'variantId' => (int)$run->variantId,
@@ -205,7 +207,8 @@ class Availability extends Component
             $store = $stores->getStoreById((int)$openRun['storeId']);
 
             if ($store) {
-                foreach ($stores->getAllSitesForStore($store) as $site) {
+                // Disabled sites are nulls in the list unless the request can see them.
+                foreach ($stores->getAllSitesForStore($store)->filter() as $site) {
                     $targets[$openRun['variantId'] . ':' . $site->id] = [(int)$openRun['variantId'], (int)$site->id];
                 }
             }
@@ -254,23 +257,26 @@ class Availability extends Component
     }
 
     /**
-     * A product can sell out while it isn't live, and a run left open then absorbs the next restock. Sites in the same
-     * store where the product is still live evaluate the run themselves, so this only acts when none of them can, and
-     * never while stock remains, so hiding an in-stock product doesn't start a new restock.
+     * A product can sell out while it isn't live, including while it's in the trash, and a run left open then absorbs
+     * the next restock. Sites in the same store where the product is still live evaluate the run themselves, so this only
+     * acts when none of them can, and never while stock remains, so hiding an in-stock product doesn't start a new restock.
      */
     private function _closeHiddenRun(int $variantId, int $siteId): void
     {
         $stores = Commerce::getInstance()->getStores();
         $store = $stores->getStoreBySiteId($siteId);
-        $variant = Variant::find()->id($variantId)->siteId($siteId)->status(null)->one();
+        $variant = Variant::find()->id($variantId)->siteId($siteId)->status(null)->trashed(null)->one();
 
         if (!$store || !$variant) {
             return;
         }
 
-        $isLiveInStore = Variant::find()
+        // Only enabled sites evaluate the run, as `getLiveVariant()` treats a disabled site as unavailable. Craft hides
+        // disabled sites from guest requests only, so check the status here. An empty list would query the current site.
+        $siteIds = $stores->getAllSitesForStore($store)->filter(fn(?Site $site) => $site?->getEnabled())->pluck('id')->all();
+        $isLiveInStore = $siteIds && Variant::find()
             ->id($variantId)
-            ->siteId($stores->getAllSitesForStore($store)->pluck('id')->all())
+            ->siteId($siteIds)
             ->productStatus(Product::STATUS_LIVE)
             ->exists();
 
@@ -283,21 +289,12 @@ class Availability extends Component
 
     /**
      * Subscribers holding a place in the run: those whose latest attempt is still due, finished, or cancelled for a reason
-     * that keeps the place. The unique attempt number gives exactly one latest attempt per subscriber.
+     * that keeps the place.
      */
-    private function _heldPlacesQuery(RestockRun $run): Query
+    private function _heldPlacesQuery(RestockRun $run): ActiveQuery
     {
-        $latestAttemptNumbers = (new Query())
-            ->select(['subscriptionId', 'attemptNumber' => new Expression('MAX([[attemptNumber]])')])
-            ->from(DeliveryAttempt::tableName())
-            ->where(['runId' => $run->id])
-            ->groupBy(['subscriptionId']);
-
-        return (new Query())
+        return DeliveryAttempt::findLatest($run->id, ['subscriptionId', 'status', 'errorCode'])
             ->select(['attempts.subscriptionId'])
-            ->from(['attempts' => DeliveryAttempt::tableName()])
-            ->innerJoin(['latest' => $latestAttemptNumbers], '[[latest.subscriptionId]] = [[attempts.subscriptionId]] AND [[latest.attemptNumber]] = [[attempts.attemptNumber]]')
-            ->where(['attempts.runId' => $run->id])
             // Written out so an attempt with no error code still counts as holding its place.
             ->andWhere(['or',
                 ['not', ['attempts.status' => DeliveryAttemptModel::STATUS_CANCELLED]],
@@ -306,25 +303,30 @@ class Availability extends Component
             ]);
     }
 
-    private function _getLiveSiteIds(int $variantId, ActiveQuery $subscriptionQuery): array
+    /**
+     * A site moved to another store reads that store's stock and prices, so only sites still in the run's store count.
+     */
+    private function _getLiveSiteIds(RestockRun $run, ActiveQuery $subscriptionQuery): array
     {
         $siteIds = (clone $subscriptionQuery)->select('siteId')->distinct()->column();
 
-        return array_values(array_filter($siteIds, fn($siteId) => BackInStock::$plugin->getService()->getLiveVariant($variantId, (int)$siteId) !== null));
+        return array_values(array_filter($siteIds, fn($siteId) => BackInStock::$plugin->getService()->getLiveVariant((int)$run->variantId, (int)$siteId)?->storeId === (int)$run->storeId));
     }
 
     private function _selectRecipients(RestockRun $run, Variant $variant, ?int $stock): void
     {
         $settings = BackInStock::$plugin->getSettings();
-        $eligibleQuery = Subscription::find()
+        $waitingQuery = Subscription::find()
             ->where([
                 'variantId' => $run->variantId,
                 'storeId' => $run->storeId,
                 'state' => SubscriptionModel::STATE_ACTIVE,
             ]);
+        $eligibleQuery = clone $waitingQuery;
 
         // Subscribers on a site without the product can't be sent anything yet, so they shouldn't use up stock-matched places.
-        $eligibleQuery->andWhere(['siteId' => $this->_getLiveSiteIds($run->variantId, $eligibleQuery)]);
+        // Requests from a site since moved to another store stay with this one, but aren't notified from it.
+        $eligibleQuery->andWhere(['siteId' => $this->_getLiveSiteIds($run, $eligibleQuery)]);
 
         // Selected subscribers stay active until delivery, so exclude those holding a place or repeat evaluations count
         // them twice. A subscriber whose place was released can be selected again while they're still waiting.
@@ -332,6 +334,19 @@ class Availability extends Component
         $eligibleQuery->andWhere(['not in', 'id', $heldPlaces]);
         $eligibleCount = (int)$eligibleQuery->count();
         $alreadySelected = (int)(clone $heldPlaces)->count();
+
+        // Everyone selected so far, including those whose place was released. Each has one first attempt, but deleting a
+        // subscription, such as with its site, deletes its attempts too, so the stored total can be higher than what's left.
+        $everSelected = DeliveryAttempt::find()->select('subscriptionId')->where(['runId' => $run->id, 'attemptNumber' => 1]);
+        $selectedCount = max((int)$run->selectedCount, (int)(clone $everSelected)->count());
+
+        // Only used to report how many were waiting, so it includes subscribers on the store's sites without the product.
+        // Read from the database, because Craft leaves disabled sites out of a store's site list for guests.
+        $storeSiteIds = (new Query())->select('siteId')->from('{{%commerce_site_stores}}')->where(['storeId' => $run->storeId]);
+
+        // Everyone selected was waiting too. Add only waiting subscribers who were never selected, so someone selected again
+        // isn't counted twice.
+        $waitingCount = $selectedCount + (int)$waitingQuery->andWhere(['in', 'siteId', $storeSiteIds])->andWhere(['not in', 'id', $everSelected])->count();
         $selectionLimit = RecipientSelection::selectionLimit(
             $run->notificationPolicy,
             $stock !== null,
@@ -340,7 +355,7 @@ class Availability extends Component
             $eligibleCount,
             $alreadySelected,
         );
-        $run->eligibleCount = max((int)$run->eligibleCount, $eligibleCount + $alreadySelected);
+        $run->eligibleCount = max((int)$run->eligibleCount, $waitingCount);
 
         if ($selectionLimit === 0) {
             $run->status = $eligibleCount === 0 ? RestockRunModel::STATUS_COMPLETED : RestockRunModel::STATUS_EXHAUSTED;
@@ -353,7 +368,9 @@ class Availability extends Component
             ->orderBy(['dateCreated' => SORT_ASC, 'id' => SORT_ASC])
             ->limit($selectionLimit)
             ->all();
-        $now = new DateTime();
+        // In UTC, because adding seconds to a date in the site's time zone is an hour out for a batch on the other side of a
+        // clock change.
+        $now = DateTimeHelper::currentUTCDateTime();
         $selectedSubscriptions = [];
 
         // Attempt numbers are unique per subscriber in a run, so a subscriber selected again continues their numbering.
@@ -375,26 +392,29 @@ class Availability extends Component
                 'dueAt' => Db::prepareDateForDb($dueAt),
             ]);
 
-            try {
-                $attempt->save(false);
-            } catch (IntegrityException) {
-                continue;
+            if ($attempt->attemptNumber > 1) {
+                if (!BackInStock::$plugin->getDelivery()->addRepeatAttempt($attempt, DeliveryAttemptModel::STATUS_CANCELLED)) {
+                    continue;
+                }
+            } else {
+                try {
+                    $attempt->save(false);
+                } catch (IntegrityException) {
+                    continue;
+                }
+
+                $selectedCount++;
             }
 
-            $delay = max(0, $dueAt->getTimestamp() - time());
-            Craft::$app->getQueue()->delay($delay)->push(new DeliverAttempt(['attemptId' => $attempt->id]));
+            BackInStock::$plugin->getDelivery()->queueAttempt((int)$attempt->id, $dueAt->getTimestamp());
             $selectedSubscriptions[] = $subscription;
         }
-
-        $selectedCount = (int)DeliveryAttempt::find()
-            ->where(['runId' => $run->id, 'attemptNumber' => 1])
-            ->count();
 
         // A sell-out closes the run without the lock if selection takes too long. Cancel what was added since, or it would
         // be sent with the next restock.
         if (!RestockRun::find()->where(['id' => $run->id, 'availabilityKey' => $run->availabilityKey])->exists()) {
             if ($run->refresh()) {
-                $run->eligibleCount = max((int)$run->eligibleCount, $eligibleCount + $alreadySelected);
+                $run->eligibleCount = max((int)$run->eligibleCount, $waitingCount);
                 $run->selectedCount = $selectedCount;
                 BackInStock::$plugin->getDelivery()->closeSoldOutRun($run);
             }
@@ -409,6 +429,7 @@ class Availability extends Component
             ->where(['runId' => $run->id, 'status' => DeliveryAttemptModel::STATUS_PENDING])
             ->min('[[dueAt]]');
         $run->save(false);
+        $run->refresh();
 
         if ($selectedSubscriptions) {
             $this->trigger(self::EVENT_AFTER_SELECT_NOTIFICATION_RECIPIENTS, new RecipientSelectionEvent([

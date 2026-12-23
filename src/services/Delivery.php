@@ -13,13 +13,15 @@ use verbb\backinstock\records\Subscription;
 
 use Craft;
 use craft\base\Component;
-use craft\db\Query;
+use craft\helpers\DateTimeHelper;
 use craft\helpers\Db;
+use craft\queue\Queue;
 
 use DateTime;
 use yii\db\ActiveQuery;
 use yii\db\Expression;
 use yii\db\IntegrityException;
+use yii\queue\sync\Queue as SyncQueue;
 
 class Delivery extends Component
 {
@@ -31,10 +33,31 @@ class Delivery extends Component
     private const INTERRUPTED_AFTER = 3600;
     private const REQUEUE_AFTER = 900;
     private const RECOVERY_BATCH_SIZE = 500;
+    private const EXTERNAL_QUEUE_MAX_DELAY = 900;
 
 
     // Public Methods
     // =========================================================================
+
+    /**
+     * Queues an attempt's send for when it's due. Amazon SQS, which Craft Cloud uses, refuses a job delayed by more than
+     * 15 minutes, so a longer wait on an external queue starts with that much and the job queues itself again.
+     */
+    public function queueAttempt(int $attemptId, int $dueAt): void
+    {
+        $queue = Craft::$app->getQueue();
+        $delay = max(0, $dueAt - DateTimeHelper::currentTimeStamp());
+
+        // Craft's own queue can hold a job for any length of time, and splitting the wait there would only add jobs. Yii's
+        // sync queue ignores delays, so a job that queued itself again would run over and over until the send was due.
+        $isExternal = $queue instanceof Queue ? (bool)$queue->proxyQueue : !$queue instanceof SyncQueue;
+        $isSplit = $isExternal && $delay > self::EXTERNAL_QUEUE_MAX_DELAY;
+
+        $queue->delay($isSplit ? self::EXTERNAL_QUEUE_MAX_DELAY : $delay)->push(new DeliverAttemptJob([
+            'attemptId' => $attemptId,
+            'dueAt' => $isSplit ? $dueAt : null,
+        ]));
+    }
 
     public function deliver(int $attemptId): void
     {
@@ -73,6 +96,17 @@ class Delivery extends Component
         // The product can be disabled for one site while stock is still available to subscribers on the others.
         if (!$variant) {
             $this->_complete($attempt, DeliveryAttemptModel::STATUS_CANCELLED, 'variant-unavailable', 'The variant is not available on the subscriber’s site.');
+            $this->_refreshRun($run);
+            BackInStock::$plugin->getAvailability()->queueRunEvaluation($run);
+            $this->_triggerAfterComplete($attempt, $run, $subscription);
+
+            return;
+        }
+
+        // A site moved to another store reads that store's stock, which says nothing about this restock. Its requests
+        // stay with the store they were made in, but aren't notified from it, so the place goes to someone still waiting.
+        if ($variant->storeId !== (int)$run->storeId) {
+            $this->_complete($attempt, DeliveryAttemptModel::STATUS_CANCELLED, 'variant-unavailable', 'The subscriber’s site has moved to another store.');
             $this->_refreshRun($run);
             BackInStock::$plugin->getAvailability()->queueRunEvaluation($run);
             $this->_triggerAfterComplete($attempt, $run, $subscription);
@@ -137,12 +171,18 @@ class Delivery extends Component
                 'errorMessage' => 'The variant was no longer available before delivery.',
             ], ['runId' => $current->id, 'status' => DeliveryAttemptModel::STATUS_PENDING]);
 
-            // A retry can run after the notification has already closed, and closing it again would move its finish time.
-            if ($this->_hasEnded($current)) {
-                $current->cancelledCount += $cancelled;
-            } else {
-                // Retention can remove details as soon as this transaction publishes the closed run.
+            $remaining = (int)DeliveryAttempt::find()->where(['runId' => $current->id, 'attemptNumber' => 1])->count();
+
+            // A last count corrects totals that an earlier version left wrong. That needs every selected subscriber's
+            // attempts, so with some removed, or a selection still adding them, only add what was cancelled here.
+            if ($current->availabilityKey !== null && $remaining === (int)$current->selectedCount) {
                 $current->setAttributes($this->_countOutcomes($current->id), false);
+            } else {
+                $current->cancelledCount += $cancelled;
+            }
+
+            // A retry can run after the notification has already closed, and closing it again would move its finish time.
+            if ($current->availabilityKey !== null) {
                 $current->availabilityKey = null;
                 $current->closedAt = $now;
             }
@@ -159,7 +199,8 @@ class Delivery extends Component
      */
     public function recoverStalled(): array
     {
-        $now = new DateTime();
+        // In UTC, because taking seconds off a date in the site's time zone is an hour out around a clock change.
+        $now = DateTimeHelper::currentUTCDateTime();
         $runIds = [];
 
         // A worker that died mid-send may already have handed the message over, so this can only be flagged for review.
@@ -188,16 +229,83 @@ class Delivery extends Component
             $runIds[$attempt->runId] = true;
         }
 
+        // A worker can also stop once a send is recorded and before its request is, which would leave the customer waiting
+        // for an email they've had. A request submitted again since then has a later update, and keeps waiting.
+        // The waiting requests are found first, each with a lookup of its own sends. With only the join below,
+        // both databases can read the whole send history.
+        $sentBefore = Db::prepareDateForDb((clone $now)->modify('-' . self::REQUEUE_AFTER . ' seconds'));
+        $lastSent = DeliveryAttempt::find()
+            ->alias('attempts')
+            ->select('MAX([[attempts.completedAt]])')
+            ->where(['attempts.status' => DeliveryAttemptModel::STATUS_SENT])
+            ->andWhere(['<', 'attempts.completedAt', $sentBefore])
+            ->andWhere('[[attempts.subscriptionId]] = ' . Subscription::tableName() . '.[[id]]');
+        $unfinishedIds = Subscription::find()
+            ->select('id')
+            ->where(['state' => SubscriptionModel::STATE_ACTIVE])
+            ->andWhere(['<', 'dateUpdated', $lastSent])
+            ->limit(self::RECOVERY_BATCH_SIZE)
+            ->column();
+        $unfinished = DeliveryAttempt::find()
+            ->alias('attempts')
+            ->select(['attempts.*'])
+            ->innerJoin(['subscriptions' => Subscription::tableName()], '[[subscriptions.id]] = [[attempts.subscriptionId]]')
+            ->where(['attempts.status' => DeliveryAttemptModel::STATUS_SENT, 'subscriptions.state' => SubscriptionModel::STATE_ACTIVE])
+            ->andWhere(['attempts.subscriptionId' => $unfinishedIds])
+            ->andWhere(['<', 'attempts.completedAt', $sentBefore])
+            ->andWhere('[[attempts.completedAt]] > [[subscriptions.dateUpdated]]')
+            ->limit(self::RECOVERY_BATCH_SIZE)
+            ->all();
+
+        $finished = [];
+
+        foreach ($unfinished as $attempt) {
+            $subscription = Subscription::findOne($attempt->subscriptionId);
+
+            // The customer can ask again, or another recovery can finish the request, while this works through the others.
+            if ($subscription?->state !== SubscriptionModel::STATE_ACTIVE || $subscription->dateUpdated >= $attempt->completedAt) {
+                continue;
+            }
+
+            if (BackInStock::$plugin->getSubscriptions()->markNotified($subscription)) {
+                $runIds[$attempt->runId] = true;
+                $finished[] = $attempt;
+            }
+        }
+
         foreach (RestockRun::find()->where(['id' => array_keys($runIds)])->all() as $run) {
             $this->_refreshRun($run);
         }
 
-        foreach ($interrupted as $attempt) {
+        // Before each send was counted as it was recorded, a worker that stopped in between left the totals short. A restock
+        // with removed requests is left alone, as counting what remains could lower its totals.
+        $shortRuns = RestockRun::find()
+            ->where(['not', ['availabilityKey' => null]])
+            ->andWhere('[[sentCount]] + [[failedCount]] + [[cancelledCount]] + [[unknownCount]] < [[selectedCount]]')
+            ->all();
+
+        foreach ($shortRuns as $run) {
+            if ($this->_hasUnfinishedSends($run->id)) {
+                continue;
+            }
+
+            $remaining = (int)DeliveryAttempt::find()->where(['runId' => $run->id, 'attemptNumber' => 1])->count();
+
+            if ($remaining >= $run->selectedCount) {
+                $this->_recountRun($run);
+            }
+        }
+
+        foreach ([...$interrupted, ...$finished] as $attempt) {
             $run = RestockRun::findOne($attempt->runId);
             $subscription = Subscription::findOne($attempt->subscriptionId);
 
             if ($run && $subscription) {
                 $this->_triggerAfterComplete($attempt, $run, $subscription);
+
+                if ($attempt->status === DeliveryAttemptModel::STATUS_SENT && BackInStock::$plugin->getSettings()->purgeRequests) {
+                    BackInStock::$plugin->getSubscriptions()->scrubRecipient($subscription);
+                }
             }
         }
 
@@ -254,6 +362,47 @@ class Delivery extends Component
         return ($run->failedCount || $run->unknownCount) && !$run->reviewedAt;
     }
 
+    /**
+     * Saves another attempt for a subscriber whose last one failed or was cancelled. They're waiting again, so they no
+     * longer count towards that total. Returns false if it can't be added, such as when the attempt already exists or the
+     * subscription has been removed.
+     *
+     * An automatic retry passes the send that failed. If the restock ended during that send, the retry is saved as
+     * cancelled.
+     *
+     * @internal
+     */
+    public function addRepeatAttempt(DeliveryAttempt $attempt, string $previousStatus, ?DeliveryAttempt $failedAttempt = null): bool
+    {
+        try {
+            $this->_withLockedRun($attempt->runId, function(RestockRun $run) use ($attempt, $previousStatus, $failedAttempt) {
+                if ($failedAttempt && $run->availabilityKey === null) {
+                    // This send was added after the restock ended, such as by staff, so leave it as failed for them to see
+                    // and retry.
+                    if ($failedAttempt->dateCreated > $run->closedAt) {
+                        return;
+                    }
+
+                    // The restock ended during the send. Its other waiting sends were cancelled then, and this one would be
+                    // delivered on top of the next restock's own selection.
+                    $attempt->status = DeliveryAttemptModel::STATUS_CANCELLED;
+                    $attempt->completedAt = Db::prepareDateForDb(new DateTime());
+                    $attempt->errorCode = 'stock-unavailable';
+                    $attempt->errorMessage = 'The variant was no longer available before delivery.';
+                    $run->cancelledCount++;
+                }
+
+                $attempt->save(false);
+                $run->{$previousStatus . 'Count'} = max(0, $run->{$previousStatus . 'Count'} - 1);
+                $run->save(false);
+            });
+        } catch (IntegrityException) {
+            return false;
+        }
+
+        return !$attempt->getIsNewRecord();
+    }
+
 
     // Private Methods
     // =========================================================================
@@ -261,10 +410,16 @@ class Delivery extends Component
     private function _complete(DeliveryAttempt $attempt, string $status, ?string $code, ?string $message): void
     {
         $this->_withLockedRun($attempt->runId, function(RestockRun $run) use ($attempt, $status, $code, $message) {
-            // A late worker can complete an attempt already recorded as unconfirmed by recovery.
+            // A late worker can complete an attempt already recorded as unconfirmed by recovery. An attempt removed with its
+            // subscription during the send returns false, and its outcome still counts.
             $previous = DeliveryAttempt::find()->select('status')->where(['id' => $attempt->id])->scalar();
 
-            if (!in_array($previous, [DeliveryAttemptModel::STATUS_PROCESSING, DeliveryAttemptModel::STATUS_UNKNOWN], true)) {
+            // Recovery only knows it found the attempt earlier, so leave a removed one to the worker that may still finish it.
+            if ($previous === false && $code === 'worker-interrupted') {
+                return;
+            }
+
+            if (!in_array($previous, [DeliveryAttemptModel::STATUS_PROCESSING, DeliveryAttemptModel::STATUS_UNKNOWN, false], true)) {
                 return;
             }
 
@@ -272,21 +427,34 @@ class Delivery extends Component
             $attempt->completedAt = Db::prepareDateForDb(new DateTime());
             $attempt->errorCode = $code;
             $attempt->errorMessage = $message ? mb_substr($message, 0, 1024) : null;
+
+            // A late worker's copy was loaded before recovery recorded an error, so clearing these wouldn't count as a change.
+            $attempt->markAttributeDirty('errorCode');
+            $attempt->markAttributeDirty('errorMessage');
             $attempt->save(false);
 
-            if ($this->_hasEnded($run) && $previous !== $status) {
+            if ($previous !== $status) {
                 if ($previous === DeliveryAttemptModel::STATUS_UNKNOWN) {
                     $run->unknownCount = max(0, $run->unknownCount - 1);
                 }
 
                 $run->{$status . 'Count'}++;
-                $run->save(false);
             }
+
+            // Stored dates only have whole seconds, so a review in the same second can't be told apart from this failure
+            // later. Holding the run's lock here orders them.
+            if (in_array($status, [DeliveryAttemptModel::STATUS_FAILED, DeliveryAttemptModel::STATUS_UNKNOWN], true)) {
+                $run->reviewedAt = null;
+            }
+
+            $run->save(false);
         });
     }
 
     private function _scheduleRetry(DeliveryAttempt $attempt, ?int $delay = null): bool
     {
+        // Staff retries are sent straight away, so only an automatic one works out its own delay.
+        $failedAttempt = $delay === null ? $attempt : null;
         $attemptNumber = $attempt->attemptNumber + 1;
         $delay ??= 60 * (2 ** ($attemptNumber - 2));
         $retry = new DeliveryAttempt([
@@ -294,28 +462,15 @@ class Delivery extends Component
             'subscriptionId' => $attempt->subscriptionId,
             'attemptNumber' => $attemptNumber,
             'status' => DeliveryAttemptModel::STATUS_PENDING,
-            'dueAt' => Db::prepareDateForDb((new DateTime())->modify("+$delay seconds")),
+            'dueAt' => Db::prepareDateForDb(DateTimeHelper::currentUTCDateTime()->modify("+$delay seconds")),
         ]);
 
         // The unique attempt number stops a double-clicked retry from queueing two sends.
-        try {
-            $this->_withLockedRun($attempt->runId, function(RestockRun $run) use ($retry) {
-                $retry->save(false);
-
-                if ($this->_hasEnded($run)) {
-                    $run->failedCount = max(0, $run->failedCount - 1);
-                    $run->save(false);
-                }
-            });
-        } catch (IntegrityException) {
+        if (!$this->addRepeatAttempt($retry, DeliveryAttemptModel::STATUS_FAILED, $failedAttempt) || $retry->status !== DeliveryAttemptModel::STATUS_PENDING) {
             return false;
         }
 
-        if ($retry->getIsNewRecord()) {
-            return false;
-        }
-
-        Craft::$app->getQueue()->delay($delay)->push(new DeliverAttemptJob(['attemptId' => $retry->id]));
+        $this->queueAttempt((int)$retry->id, DateTimeHelper::currentTimeStamp() + $delay);
 
         return true;
     }
@@ -325,43 +480,39 @@ class Delivery extends Component
      */
     private function _retryableAttemptsQuery(RestockRun $run): ActiveQuery
     {
-        $latestAttemptNumbers = (new Query())
-            ->select(['subscriptionId', 'attemptNumber' => new Expression('MAX([[attemptNumber]])')])
-            ->from(DeliveryAttempt::tableName())
-            ->where(['runId' => $run->id])
-            ->groupBy(['subscriptionId']);
+        // Looked up for each failed attempt rather than joined, as PostgreSQL can also repeat the whole query to join it.
+        $subscriptionState = Subscription::find()
+            ->alias('subscriptions')
+            ->select(['subscriptions.state'])
+            ->where('[[subscriptions.id]] = [[attempts.subscriptionId]]');
 
-        return DeliveryAttempt::find()
-            ->alias('attempts')
+        return DeliveryAttempt::findLatest($run->id, ['*'])
             ->select(['attempts.*'])
-            ->innerJoin(['latest' => $latestAttemptNumbers], '[[latest.subscriptionId]] = [[attempts.subscriptionId]] AND [[latest.attemptNumber]] = [[attempts.attemptNumber]]')
-            ->innerJoin(['subscriptions' => Subscription::tableName()], '[[subscriptions.id]] = [[attempts.subscriptionId]]')
-            ->where([
-                'attempts.runId' => $run->id,
-                'attempts.status' => DeliveryAttemptModel::STATUS_FAILED,
-                'subscriptions.state' => SubscriptionModel::STATE_ACTIVE,
-            ])
+            ->andWhere(['attempts.status' => DeliveryAttemptModel::STATUS_FAILED])
+            ->andWhere(['=', $subscriptionState, SubscriptionModel::STATE_ACTIVE])
             ->orderBy(['attempts.subscriptionId' => SORT_ASC]);
+    }
+
+    private function _recountRun(RestockRun $run): void
+    {
+        $this->_withLockedRun($run->id, function(RestockRun $current) {
+            if ($current->availabilityKey !== null) {
+                $current->setAttributes($this->_countOutcomes($current->id), false);
+                $this->_saveSchedule($current);
+            }
+        });
     }
 
     private function _refreshRun(RestockRun $run): void
     {
-        // Counting a large run takes a while, so it happens before the lock rather than holding up other sends.
-        $outcomes = $this->_hasEnded($run) ? null : $this->_countOutcomes($run->id);
-
-        $this->_withLockedRun($run->id, function(RestockRun $current) use ($outcomes) {
-            if ($outcomes !== null && !$this->_hasEnded($current)) {
-                $current->setAttributes($outcomes, false);
-            }
-
-            $this->_saveSchedule($current);
-        });
+        $this->_withLockedRun($run->id, fn(RestockRun $current) => $this->_saveSchedule($current));
         $run->refresh();
     }
 
     /**
-     * Serialise outcome changes with closing the run. Once closed, its totals include recipients whose details
-     * may have been removed. Only the recipient changing state may add to or subtract from those totals.
+     * Serialise outcome changes with closing the run. Its totals include recipients whose details may have been removed,
+     * with their site for example, so they can only be recounted from the attempts when none are missing. Otherwise only the
+     * recipient changing state may add to or subtract from them.
      */
     private function _withLockedRun(int $runId, callable $update): void
     {
@@ -374,31 +525,21 @@ class Delivery extends Component
         });
     }
 
-    /**
-     * Retention only keeps a run's details while it has an availability key, so that decides whether its totals can
-     * still be recounted from the attempts.
-     */
-    private function _hasEnded(RestockRun $run): bool
+    private function _hasUnfinishedSends(int $runId): bool
     {
-        return $run->availabilityKey === null;
+        return DeliveryAttempt::find()
+            ->where(['runId' => $runId, 'status' => [DeliveryAttemptModel::STATUS_PENDING, DeliveryAttemptModel::STATUS_PROCESSING]])
+            ->exists();
     }
 
     private function _countOutcomes(int $runId): array
     {
-        // This runs after every send, so count each subscriber's latest attempt in the database rather than loading
-        // the whole run each time. The unique attempt number gives exactly one latest attempt per subscriber.
-        $latestAttemptNumbers = (new Query())
-            ->select(['subscriptionId', 'attemptNumber' => new Expression('MAX([[attemptNumber]])')])
-            ->from(DeliveryAttempt::tableName())
-            ->where(['runId' => $runId])
-            ->groupBy(['subscriptionId']);
-        $outcomes = (new Query())
-            ->select(['attempts.status', 'count' => new Expression('COUNT(*)')])
-            ->from(['attempts' => DeliveryAttempt::tableName()])
-            ->innerJoin(['latest' => $latestAttemptNumbers], '[[latest.subscriptionId]] = [[attempts.subscriptionId]] AND [[latest.attemptNumber]] = [[attempts.attemptNumber]]')
-            ->where(['attempts.runId' => $runId])
+        // A large run can have too many attempts to load, so count each subscriber's latest one in the database.
+        $outcomes = DeliveryAttempt::findLatest($runId, ['subscriptionId', 'status'])
+            ->select(['count' => new Expression('COUNT(*)'), 'attempts.status'])
             ->groupBy(['attempts.status'])
-            ->pairs();
+            ->indexBy('status')
+            ->column();
 
         return [
             'sentCount' => (int)($outcomes[DeliveryAttemptModel::STATUS_SENT] ?? 0),

@@ -19,6 +19,8 @@
             <pk-button slot="actions" href="https://verbb.io/craft-plugins/back-in-stock/docs/template-guides/example-form" target="_blank" rel="noopener">{{ 'View template guide' | t('craft-commerce-back-in-stock') }}</pk-button>
         </pk-state-panel>
     {% else %}
+    {# The arrow comes after the link's text, which is on its left in a right-to-left control panel. #}
+    {% set linkArrow = craft.app.locale.getOrientation() == 'rtl' ? 'arrow-left' : 'arrow-right' %}
     <div class="bis-page bis-overview-page">
         {% if counts.attention %}
             <section class="bis-overview-alert bis-overview-alert--{{ counts.failed ? 'error' : 'warning' }}" aria-labelledby="bis-review-heading">
@@ -27,7 +29,7 @@
                     <h2 id="bis-review-heading">{{ '{count, plural, =1{# notification needs review} other{# notifications need review}}' | t('craft-commerce-back-in-stock', {count: counts.attention}) }}</h2>
                     <p>{% if counts.failed %}{{ '{count} failed to send.' | t('craft-commerce-back-in-stock', {count: counts.failed | number}) }} {% endif %}{% if counts.unknown %}{{ 'We couldn’t confirm sending for {count, plural, =1{# notification} other{# notifications}}.' | t('craft-commerce-back-in-stock', {count: counts.unknown}) }} {% endif %}{{ 'Recorded in the last 30 days.' | t('craft-commerce-back-in-stock') }}</p>
                 </div>
-                <pk-button variant="default" href="{{ reviewUrl }}">{{ 'Review notifications' | t('craft-commerce-back-in-stock') }}<pk-icon slot="end" icon="arrow-right"></pk-icon></pk-button>
+                <pk-button variant="default" href="{{ reviewUrl }}">{{ 'Review notifications' | t('craft-commerce-back-in-stock') }}<pk-icon slot="end" icon="{{ linkArrow }}"></pk-icon></pk-button>
             </section>
         {% endif %}
 
@@ -55,11 +57,11 @@
                         </a></li>
                     {% endfor %}
                 </ul>
-                <div class="bis-overview__more"><pk-button variant="link" href="{{ url('back-in-stock/products', {demand: 'active', sort: 'waiting'}) }}">{{ 'View all waiting products' | t('craft-commerce-back-in-stock') }}<pk-icon slot="end" icon="arrow-right"></pk-icon></pk-button></div>
+                <div class="bis-overview__more"><pk-button variant="link" href="{{ url('back-in-stock/products', {demand: 'active', sort: 'waiting'}) }}">{{ 'View all waiting products' | t('craft-commerce-back-in-stock') }}<pk-icon slot="end" icon="{{ linkArrow }}"></pk-icon></pk-button></div>
                 {% else %}
                     <pk-state-panel class="bis-overview__empty" size="sm" heading="{{ 'Nobody is waiting for a product' | t('craft-commerce-back-in-stock') }}" heading-level="3" hide-icon>
                         {{ 'Customers who ask about a sold-out variant show up here until it’s back.' | t('craft-commerce-back-in-stock') }}
-                        <pk-button slot="actions" variant="link" href="{{ url('back-in-stock/products', {demand: 'past'}) }}">{{ 'View past requests' | t('craft-commerce-back-in-stock') }}<pk-icon slot="end" icon="arrow-right"></pk-icon></pk-button>
+                        <pk-button slot="actions" variant="link" href="{{ url('back-in-stock/products', {demand: 'past'}) }}">{{ 'View past requests' | t('craft-commerce-back-in-stock') }}<pk-icon slot="end" icon="{{ linkArrow }}"></pk-icon></pk-button>
                     </pk-state-panel>
                 {% endif %}
             </section>
@@ -90,7 +92,7 @@
                         </a></li>
                     {% endfor %}
                 </ul>
-                <div class="bis-overview__more"><pk-button variant="link" href="{{ url('back-in-stock/products', {sort: 'recent'}) }}">{{ 'View recently requested products' | t('craft-commerce-back-in-stock') }}<pk-icon slot="end" icon="arrow-right"></pk-icon></pk-button></div>
+                <div class="bis-overview__more"><pk-button variant="link" href="{{ url('back-in-stock/products', {sort: 'recent'}) }}">{{ 'View recently requested products' | t('craft-commerce-back-in-stock') }}<pk-icon slot="end" icon="{{ linkArrow }}"></pk-icon></pk-button></div>
                 {% else %}
                     <pk-state-panel class="bis-overview__empty" size="sm" heading="{{ 'No activity yet' | t('craft-commerce-back-in-stock') }}" heading-level="3" hide-icon>
                         {{ 'New requests and notifications show up here.' | t('craft-commerce-back-in-stock') }}

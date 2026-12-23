@@ -51,11 +51,27 @@ class SendSubscriptionMessage extends BaseJob
             $variables['verifyUrl'] = $subscriptions->getVerificationUrl($subscription, $subscriptions->prepareVerification($subscription));
         }
 
+        $template = $this->template;
+        $subject = $this->subject;
+
+        // Read when it's sent, so a confirmation that failed because of one of these settings can be retried once it's
+        // corrected. A job queued by an earlier version or by other code can have its own values, which are kept.
+        if ($this->messageKey === 'back_in_stock_confirmation') {
+            $settings = BackInStock::$plugin->getSettings();
+
+            // A subject on its own was queued without a template, which means the System Message.
+            if ($template === null && $subject === null) {
+                $template = $settings->getConfirmationEmailTemplate();
+            }
+
+            $subject ??= $settings->getConfirmationEmailSubject();
+        }
+
         $result = BackInStock::$plugin->getService()->sendSubscriptionMessage(
             $subscription,
             $this->messageKey,
-            $this->template,
-            $this->subject,
+            $template,
+            $subject,
             $variables,
         );
 
@@ -75,6 +91,8 @@ class SendSubscriptionMessage extends BaseJob
 
     protected function defaultDescription(): ?string
     {
-        return Craft::t('craft-commerce-back-in-stock', 'Sending a back-in-stock subscription email');
+        // Craft reads this around running the job, also when the plugin is disabled or uninstalled and its translations
+        // aren't registered. An error here would stop the queue for every other job.
+        return BackInStock::$plugin ? Craft::t('craft-commerce-back-in-stock', 'Sending a back-in-stock subscription email') : 'Sending a back-in-stock subscription email';
     }
 }

@@ -70,13 +70,17 @@ class Logs extends Component
         }
 
         $logRecord = $this->_getLogRecordById($log->id);
+
+        // A 4.x log only says whether the request was notified, and reads as not notified when it's pending, cancelled or
+        // expired. So an update keeps the request's state, owner and store unless that flag changed, or re-saving a
+        // loaded log would make an ended request active again.
+        $changesLifecycle = $isNewLog || (bool)$logRecord->isNotified !== $log->isNotified;
         $logRecord->email = $log->getEmail();
         $logRecord->variantId = $log->variantId;
         $logRecord->siteId = $log->siteId;
         $logRecord->locale = $log->locale;
         $logRecord->options = $log->options;
         $logRecord->isNotified = $log->isNotified;
-        $logRecord->pendingKey = $log->getPendingIdentityKey();
 
         $store = Commerce::getInstance()->getStores()->getStoreBySiteId($log->siteId);
 
@@ -88,12 +92,23 @@ class Logs extends Component
 
         $settings = BackInStock::$plugin->getSettings();
         $logRecord->recipientKey = Subscription::createRecipientKey($log->getEmail());
-        $logRecord->userId = Craft::$app->getUser()->getIdentity()?->id;
-        $logRecord->storeId = $store->id;
-        $logRecord->state = $log->isNotified
-            ? Subscription::STATE_NOTIFIED
-            : ($settings->requireVerification && $isNewLog ? Subscription::STATE_PENDING_VERIFICATION : Subscription::STATE_ACTIVE);
-        $logRecord->activeKey = $log->isNotified ? null : Subscription::createActiveKey($log->getEmail(), $log->variantId, $log->siteId, $store->id, $log->locale);
+
+        if ($isNewLog) {
+            $logRecord->userId = Craft::$app->getUser()->getIdentity()?->id;
+            $logRecord->storeId = $store->id;
+        }
+
+        if ($changesLifecycle) {
+            $logRecord->state = $log->isNotified
+                ? Subscription::STATE_NOTIFIED
+                : ($settings->requireVerification && $isNewLog ? Subscription::STATE_PENDING_VERIFICATION : Subscription::STATE_ACTIVE);
+            $logRecord->pendingKey = $log->getPendingIdentityKey();
+            $logRecord->activeKey = $log->isNotified ? null : Subscription::createActiveKey($log->getEmail(), $log->variantId, $log->siteId, $logRecord->storeId, $log->locale);
+        } else {
+            // The keys follow a changed email, variant, site or language, but only while the request still holds them.
+            $logRecord->pendingKey = $logRecord->pendingKey !== null ? $log->getPendingIdentityKey() : null;
+            $logRecord->activeKey = $logRecord->activeKey !== null ? Subscription::createActiveKey($log->getEmail(), $log->variantId, $log->siteId, $logRecord->storeId, $log->locale) : null;
+        }
 
         if ($isNewLog) {
             $event = new SubscriptionEvent(['subscription' => $logRecord]);
@@ -104,6 +119,8 @@ class Logs extends Component
 
                 return false;
             }
+
+            $logRecord->email = Log::cleanEmail($logRecord->email);
 
             // Identity values must reflect any safe field changes made by listeners.
             $logRecord->recipientKey = Subscription::createRecipientKey($logRecord->email);
@@ -116,18 +133,25 @@ class Logs extends Component
             $logRecord->isNotified = $logRecord->state === Subscription::STATE_NOTIFIED;
         }
 
+        // The duplicate check is per store, so a request left in the store its site used to belong to gives up the
+        // identity it shares with this one. Hardly any sign-up has one, and on MySQL an update that matches no row locks
+        // the gap its key would go in, which deadlocks customers signing up together, so look for it without a lock.
+        $formerRequestId = $isNewLog && $logRecord->pendingKey
+            ? LogRecord::find()
+                ->select('id')
+                ->where(['pendingKey' => $logRecord->pendingKey])
+                ->andWhere(['not', ['storeId' => $logRecord->storeId]])
+                ->scalar()
+            : null;
+
         $transaction = Craft::$app->getDb()->beginTransaction();
 
         try {
-            // The duplicate check is per store, so a request left in the store its site used to belong to gives up the
-            // identity it shares with this one. It stays as it is otherwise, and expires as usual. The transaction keeps
-            // the identity there if this request turns out to be a duplicate after all.
-            if ($isNewLog && $logRecord->pendingKey) {
-                LogRecord::updateAll(['pendingKey' => null], [
-                    'and',
-                    ['pendingKey' => $logRecord->pendingKey],
-                    ['not', ['storeId' => $logRecord->storeId]],
-                ]);
+            // It stays as it is otherwise, and expires as usual. The transaction keeps the identity there if this request
+            // turns out to be a duplicate after all. The ID alone keeps the lock to that one row, and clearing the key
+            // again is harmless if another sign-up got there first.
+            if ($formerRequestId) {
+                LogRecord::updateAll(['pendingKey' => null], ['id' => $formerRequestId]);
             }
 
             $logRecord->save(false);
@@ -135,10 +159,14 @@ class Logs extends Component
         } catch (Throwable $e) {
             $transaction->rollBack();
 
-            if ($isNewLog && $e instanceof IntegrityException && $this->_isDuplicateKeyException($e) && LogRecord::find()->where(['activeKey' => $logRecord->activeKey])->exists()) {
-                $log->markAsDuplicate();
+            if ($isNewLog && $e instanceof IntegrityException && $this->_isDuplicateKeyException($e)) {
+                $duplicateId = LogRecord::find()->select('id')->where(['activeKey' => $logRecord->activeKey])->scalar();
 
-                return false;
+                if ($duplicateId) {
+                    $log->markAsDuplicate((int)$duplicateId);
+
+                    return false;
+                }
             }
 
             throw $e;

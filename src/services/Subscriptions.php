@@ -29,7 +29,9 @@ class Subscriptions extends Component
 
     public const CANCEL_SOURCE_OPERATOR = 'operator';
 
+    private const PURGE_BATCH_SIZE = 500;
     private const EXPIRY_BATCH_SIZE = 500;
+    private const MAX_CUTOFF_DAYS = 36500;
 
 
     // Public Methods
@@ -76,14 +78,8 @@ class Subscriptions extends Component
     public function queueVerification(Subscription $subscription): void
     {
         $settings = Craft::$app->getPlugins()->getPlugin('craft-commerce-back-in-stock')->getSettings();
-        $subscription->verificationTokenHash = null;
-        $subscription->verificationExpiresAt = Db::prepareDateForDb((new DateTime())->modify("+{$settings->verificationWindow} hours"));
-        $subscription->save(false);
 
-        Craft::$app->getQueue()->push(new SendSubscriptionMessage([
-            'subscriptionId' => $subscription->id,
-            'messageKey' => 'back_in_stock_verification',
-        ]));
+        $this->_queueVerification($subscription, (new DateTime())->modify("+{$settings->verificationWindow} hours"));
     }
 
     /**
@@ -101,7 +97,29 @@ class Subscriptions extends Component
             return false;
         }
 
-        $this->queueVerification($subscription);
+        // Submissions can arrive together, so only the first to replace the value it loaded sends the email.
+        $settings = Craft::$app->getPlugins()->getPlugin('craft-commerce-back-in-stock')->getSettings();
+        $newExpiresAt = (new DateTime())->modify("+{$settings->verificationWindow} hours");
+        $loadedExpiresAt = $subscription->getOldAttribute('verificationExpiresAt');
+
+        // The value has to change, or MySQL counts no rows and the next submission still finds the value it loaded.
+        if ($loadedExpiresAt === Db::prepareDateForDb($newExpiresAt)) {
+            $newExpiresAt->modify('+1 second');
+        }
+
+        $isReserved = Db::update(Subscription::tableName(), [
+            'verificationExpiresAt' => Db::prepareDateForDb($newExpiresAt),
+        ], [
+            'id' => $subscription->id,
+            'state' => SubscriptionModel::STATE_PENDING_VERIFICATION,
+            'verificationExpiresAt' => $loadedExpiresAt,
+        ]);
+
+        if (!$isReserved) {
+            return false;
+        }
+
+        $this->_queueVerification($subscription, $newExpiresAt);
 
         return true;
     }
@@ -161,6 +179,13 @@ class Subscriptions extends Component
 
         if (!$expiresAt || $expiresAt < new DateTime()) {
             return false;
+        }
+
+        // A notified request was confirmed before it was sent, so opening the link again still shows it as confirmed,
+        // even when a mail scanner opened it first and the restock email went out in between. A cancelled or expired
+        // request has ended, so its link no longer confirms anything.
+        if ($subscription->state === SubscriptionModel::STATE_NOTIFIED) {
+            return true;
         }
 
         return $this->activate($subscription);
@@ -268,12 +293,22 @@ class Subscriptions extends Component
     {
         // Already scrubbed rows share the blank key, so it can't identify a person.
         $isIdentifiable = $subscription->recipientKey !== SubscriptionModel::createRecipientKey('');
-        $subscriptions = Subscription::find()
-            ->where($isIdentifiable ? ['recipientKey' => $subscription->recipientKey] : ['id' => $subscription->id])
-            ->all();
+        $condition = $isIdentifiable ? ['recipientKey' => $subscription->recipientKey] : ['id' => $subscription->id];
+
+        // Requests for one address can hold different keys when some were saved by 4.3.1 or earlier on a server with ICU 75
+        // or older, so the address counts too. Scrubbed rows all have a blank one.
+        if ($isIdentifiable && $subscription->email !== '') {
+            $condition = ['or', $condition, ['email' => $subscription->email]];
+        }
+
+        $subscriptions = Subscription::find()->where($condition)->all();
         $erased = 0;
 
         foreach ($subscriptions as $recipientSubscription) {
+            if (!$this->_isSameRecipient($recipientSubscription, $subscription)) {
+                continue;
+            }
+
             $this->cancel($recipientSubscription, self::CANCEL_SOURCE_OPERATOR);
             $erased += (int)$this->scrubRecipient($recipientSubscription);
         }
@@ -287,8 +322,8 @@ class Subscriptions extends Component
         $now = new DateTime();
         $expired = 0;
 
-        $pendingCutoff = (clone $now)->modify("-{$settings->pendingExpiry} days");
-        $activeCutoff = (clone $now)->modify("-{$settings->activeExpiry} days");
+        $pendingCutoff = $this->_getCutoff($now, $settings->pendingExpiry);
+        $activeCutoff = $this->_getCutoff($now, $settings->activeExpiry);
 
         $queries = [
             [SubscriptionModel::STATE_PENDING_VERIFICATION, $pendingCutoff],
@@ -337,25 +372,67 @@ class Subscriptions extends Component
             return 0;
         }
 
-        $cutoff = (new DateTime())->modify("-{$settings->historyRetention} days");
+        $cutoff = $this->_getCutoff(new DateTime(), $settings->historyRetention);
 
         // Deleting a subscription cascades its delivery attempts, which an open run counts to know who it already
         // selected, so history waits until the restock it belongs to has ended.
-        $openRunSubscriptionIds = DeliveryAttempt::find()
-            ->select('subscriptionId')
-            ->where(['runId' => RestockRun::find()->select('id')->where(['not', ['availabilityKey' => null]])]);
+        $openRunAttempts = DeliveryAttempt::find()
+            ->alias('attempts')
+            ->innerJoin(['runs' => RestockRun::tableName()], '[[runs.id]] = [[attempts.runId]]')
+            ->where(['not', ['runs.availabilityKey' => null]]);
+        $purged = 0;
 
-        return Subscription::deleteAll([
-            'and',
-            ['state' => [SubscriptionModel::STATE_NOTIFIED, SubscriptionModel::STATE_CANCELLED, SubscriptionModel::STATE_EXPIRED]],
-            ['<', 'dateUpdated', Db::prepareDateForDb($cutoff)],
-            ['not in', 'id', $openRunSubscriptionIds],
-        ]);
+        foreach ([SubscriptionModel::STATE_NOTIFIED, SubscriptionModel::STATE_CANCELLED, SubscriptionModel::STATE_EXPIRED] as $state) {
+            $condition = ['and', ['state' => $state], ['<', 'dateUpdated', Db::prepareDateForDb($cutoff)]];
+
+            // MySQL keeps the locks a DELETE takes until it finishes, and sign-ups and restock sends wait for them, so
+            // select the IDs first, which takes no locks, and delete them in batches. Selecting them once, and looking up the
+            // ones an open run still counts by ID, stops either database reading the whole history again for each batch.
+            $ids = Subscription::find()->select('id')->where($condition)->column();
+
+            foreach (array_chunk($ids, self::PURGE_BATCH_SIZE) as $batchIds) {
+                $heldIds = (clone $openRunAttempts)
+                    ->select('attempts.subscriptionId')
+                    ->andWhere(['attempts.subscriptionId' => $batchIds])
+                    ->column();
+                $purgeIds = array_diff($batchIds, $heldIds);
+
+                // A request can change after it's selected, so only delete it if it's still completed and old. An open run
+                // can't have picked it up since, because it would have to be active first.
+                if ($purgeIds) {
+                    $purged += Subscription::deleteAll(['and', ['id' => $purgeIds], $condition]);
+                }
+            }
+        }
+
+        return $purged;
     }
 
 
     // Private Methods
     // =========================================================================
+
+    /**
+     * Servers with ICU 75 or older counted `ß` and `ss` as equal when 4.3.1 or earlier saved the key, and MySQL can count
+     * them as equal in the address, so either can match someone else's request. This compares the addresses as they are
+     * identified now.
+     */
+    private function _isSameRecipient(Subscription $first, Subscription $second): bool
+    {
+        $emails = [$first->email, $second->email];
+
+        if (in_array('', $emails, true)) {
+            return $first->recipientKey === $second->recipientKey;
+        }
+
+        // Those servers ignored joiners as well, so an address with a stray one shares its key with the same person. Without
+        // that key they count, because some languages have separate domains that differ only by a joiner.
+        if ($first->recipientKey === $second->recipientKey) {
+            $emails = str_replace(["\u{200C}", "\u{200D}"], '', $emails);
+        }
+
+        return SubscriptionModel::createRecipientKey($emails[0]) === SubscriptionModel::createRecipientKey($emails[1]);
+    }
 
     private function _createLifecycleUrl(Subscription $subscription, string $action, array $params): string
     {
@@ -378,6 +455,18 @@ class Subscriptions extends Component
         return UrlHelper::siteUrl($generalConfig->actionTrigger . '/' . $path, $params, null, $subscription->siteId);
     }
 
+    private function _queueVerification(Subscription $subscription, DateTime $expiresAt): void
+    {
+        $subscription->verificationTokenHash = null;
+        $subscription->verificationExpiresAt = Db::prepareDateForDb($expiresAt);
+        $subscription->save(false);
+
+        Craft::$app->getQueue()->push(new SendSubscriptionMessage([
+            'subscriptionId' => $subscription->id,
+            'messageKey' => 'back_in_stock_verification',
+        ]));
+    }
+
     private function _triggerStateChange(Subscription $subscription, string $previousState, ?string $source): void
     {
         $this->trigger(self::EVENT_AFTER_CHANGE_SUBSCRIPTION_STATE, new SubscriptionStateEvent([
@@ -386,5 +475,15 @@ class Subscriptions extends Component
             'newState' => $subscription->state,
             'source' => $source,
         ]));
+    }
+
+    /**
+     * Expiry has no "never" option, so a store turns it off with a very large number of days. Past about 2,000 years
+     * the cutoff falls before year 1, and near PHP_INT_MAX it overflows into the far future, which the database rejects
+     * either way. No request is a century old, so capping the period there selects the same requests.
+     */
+    private function _getCutoff(DateTime $now, int $days): DateTime
+    {
+        return (clone $now)->modify('-' . min($days, self::MAX_CUTOFF_DAYS) . ' days');
     }
 }

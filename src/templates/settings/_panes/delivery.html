@@ -17,7 +17,8 @@
     warning: macros.configWarning('notificationPolicy', 'craft-commerce-back-in-stock'),
 }) }}
 
-<div id="notification-policy-stockMatched" class="{{ settings.notificationPolicy != 'stockMatched' ? 'hidden' }}">
+{# The value can be invalid before another policy hides it. Its error still stops the page saving, so it has to be seen. #}
+<div id="notification-policy-stockMatched" class="{{ settings.notificationPolicy != 'stockMatched' and not settings.hasErrors('subscribersPerUnit') ? 'hidden' }}">
     {{ forms.textField({
         label: 'Subscribers per Available Unit' | t('craft-commerce-back-in-stock'),
         instructions: 'For each available unit, notify this many of the oldest waiting subscribers. For example, 5 units with a value of 2 selects up to 10 people. Use a higher value when not every notified customer is expected to purchase. Variants with unlimited stock notify everyone who is waiting.' | t('craft-commerce-back-in-stock'),

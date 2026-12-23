@@ -44,7 +44,9 @@ class Log extends Model
         $domain = substr($email, $separatorPosition + 1);
 
         if (function_exists('idn_to_ascii')) {
-            $asciiDomain = idn_to_ascii($domain, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46);
+            // The same form that validation and the mailer ask for. IDNA_DEFAULT depends on the server, and before ICU 76 it
+            // counts straße.de and strasse.de as one domain.
+            $asciiDomain = idn_to_ascii($domain, IDNA_NONTRANSITIONAL_TO_ASCII, INTL_IDNA_VARIANT_UTS46);
 
             if ($asciiDomain === false) {
                 return '';
@@ -75,6 +77,31 @@ class Log extends Model
         ]));
     }
 
+    /**
+     * Removes invisible characters from the domain, which can come along when an address is copied. Domain names ignore
+     * them, so the address passes validation and shares its identity with the plain one, but the mailer refuses it.
+     */
+    public static function cleanEmail(?string $email): ?string
+    {
+        $domain = strrchr($email ?? '', '@');
+
+        if ($domain === false) {
+            return $email;
+        }
+
+        // Soft hyphen, zero-width space, word joiner, byte order mark and similar. Null means it isn't valid UTF-8.
+        $cleanDomain = preg_replace('/[\x{AD}\x{180E}\x{200B}\x{2060}-\x{2064}\x{206A}-\x{206F}\x{FEFF}]/u', '', $domain) ?? $domain;
+
+        // Zero-width joiners are part of some Persian and Indic domains, so they're only strays in an ASCII one.
+        $asciiDomain = str_replace(["\u{200C}", "\u{200D}"], '', $cleanDomain);
+
+        if (!preg_match('/[^\x00-\x7F]/', $asciiDomain)) {
+            $cleanDomain = $asciiDomain;
+        }
+
+        return substr($email, 0, -strlen($domain)) . $cleanDomain;
+    }
+
 
     // Constants
     // =========================================================================
@@ -101,6 +128,7 @@ class Log extends Model
     private ?Variant $_variant = null;
     private ?string $_optionsError = null;
     private bool $_hasDuplicateError = false;
+    private ?int $_duplicateId = null;
 
 
     // Public Methods
@@ -109,6 +137,7 @@ class Log extends Model
     public function beforeValidate(): bool
     {
         $this->_hasDuplicateError = false;
+        $this->_duplicateId = null;
 
         return parent::beforeValidate();
     }
@@ -133,7 +162,7 @@ class Log extends Model
 
     public function setEmail(?string $email): void
     {
-        $this->_email = trim(strtolower($email ?? ''));
+        $this->_email = trim(self::cleanEmail(strtolower($email ?? '')));
     }
 
     public function setOptionsFromRequest(mixed $options): void
@@ -187,8 +216,19 @@ class Log extends Model
         return $this->_hasDuplicateError && count($this->getErrors()) === 1 && count($this->getErrors('variantId')) === 1;
     }
 
-    public function markAsDuplicate(): void
+    /**
+     * The ID of the existing request found while saving, once a listener had made its changes. A duplicate of what was
+     * posted is found earlier, by validation, and doesn't set it.
+     */
+    public function getDuplicateId(): ?int
     {
+        return $this->_duplicateId;
+    }
+
+    public function markAsDuplicate(?int $duplicateId = null): void
+    {
+        $this->_duplicateId = $duplicateId;
+
         if (!$this->_hasDuplicateError) {
             $this->_hasDuplicateError = true;
             $this->addError('variantId', Craft::t('craft-commerce-back-in-stock', 'Your email is already subscribed to receive updates for this product.'));

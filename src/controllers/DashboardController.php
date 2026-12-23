@@ -2,6 +2,7 @@
 namespace verbb\backinstock\controllers;
 
 use verbb\backinstock\BackInStock;
+use verbb\backinstock\helpers\RecipientSelection;
 use verbb\backinstock\models\DeliveryAttempt as DeliveryAttemptModel;
 use verbb\backinstock\models\Settings;
 use verbb\backinstock\models\Subscription as SubscriptionModel;
@@ -11,14 +12,17 @@ use verbb\backinstock\records\Subscription;
 use verbb\backinstock\services\Subscriptions;
 
 use Craft;
+use craft\db\FixedOrderExpression;
 use craft\db\Query;
 use craft\helpers\AdminTable;
 use craft\helpers\DateTimeHelper;
 use craft\helpers\Db;
 use craft\helpers\UrlHelper;
 use craft\i18n\Locale;
+use craft\models\Site;
 use craft\web\Controller;
 
+use Collator;
 use DateTime;
 use yii\base\InvalidConfigException;
 use yii\db\Expression;
@@ -28,6 +32,7 @@ use yii\web\Response;
 
 use craft\commerce\elements\Product;
 use craft\commerce\elements\Variant;
+use craft\commerce\models\ProductType;
 use craft\commerce\Plugin as Commerce;
 
 class DashboardController extends Controller
@@ -139,7 +144,7 @@ class DashboardController extends Controller
         $defaultSort = $this->request->getParam('sortMode') === 'recent' ? 'recent' : 'waiting';
         [$sort, $sortDirection] = $this->_productTableSort($this->request->getParam('sort'), $defaultSort);
         $data = $this->_productActivityData($demand, $search, $typeId, $sort, $page, $pageSize, $attention, $sortDirection);
-        $dateFormat = Craft::$app->getFormattingLocale()->getDateTimeFormat('short', Locale::FORMAT_PHP);
+        $formatter = Craft::$app->getFormatter();
         $reviewCounts = $this->_reviewCounts(array_column($data['products'], 'variantId'));
         $stockLabels = $this->_stockLabels(array_column($data['products'], 'variant', 'variantId'));
         $tableData = [];
@@ -167,11 +172,11 @@ class DashboardController extends Controller
                     'label' => Craft::t('craft-commerce-back-in-stock', '{count, plural, =1{# needs review} other{# need review}}', ['count' => $review['failed'] + $review['unknown']]),
                     'status' => $review['failed'] ? 'red' : 'orange',
                 ] : null,
-                'productType' => $commerceProduct?->getType()->name ?? '—',
+                'productType' => $commerceProduct ? Craft::t('site', $commerceProduct->getType()->name) : '—',
                 'sku' => $variant?->sku ?: '—',
                 'stock' => $stockLabels[$product['variantId']],
                 'waiting' => $product['activeCount'],
-                'latestRequest' => $latestRequest?->format($dateFormat) ?? '—',
+                'latestRequest' => $latestRequest ? $formatter->asDatetime($latestRequest, Locale::LENGTH_SHORT) : '—',
             ];
         }
 
@@ -215,7 +220,8 @@ class DashboardController extends Controller
             $query->andWhere([$like, 'email', '%' . str_replace(' ', '%', $search) . '%', false]);
         }
 
-        $query->orderBy([$sort => $sortDirection === 'asc' ? SORT_ASC : SORT_DESC, 'id' => SORT_ASC]);
+        $direction = $sortDirection === 'asc' ? SORT_ASC : SORT_DESC;
+        $query->orderBy($sort === 'siteId' ? [$this->_siteNameOrder($direction), 'id' => SORT_ASC] : [$sort => $direction, 'id' => SORT_ASC]);
         $total = (int)$query->count();
         $pageCount = max(1, (int)ceil($total / $pageSize));
         $page = min($page, $pageCount);
@@ -230,16 +236,16 @@ class DashboardController extends Controller
             $sitesById[$site->id] = $site;
         }
 
-        $dateFormat = Craft::$app->getFormattingLocale()->getDateTimeFormat('short', Locale::FORMAT_PHP);
+        $formatter = Craft::$app->getFormatter();
         $canManage = Craft::$app->getUser()->checkPermission(BackInStock::PERMISSION_MANAGE_SUBSCRIPTIONS);
-        $tableData = array_map(function(Subscription $subscription) use ($dateFormat, $showSite, $sitesById, $canManage) {
+        $tableData = array_map(function(Subscription $subscription) use ($formatter, $showSite, $sitesById, $canManage) {
             $state = $this->_subscriptionStatePresentation($subscription->state);
             $subscribedAt = DateTimeHelper::toDateTime($subscription->dateCreated);
             $row = [
                 'id' => $subscription->id,
                 'subscriber' => $subscription->email ?: '—',
                 'state' => $state,
-                'subscribed' => $subscribedAt?->format($dateFormat) ?? '—',
+                'subscribed' => $subscribedAt ? $formatter->asDatetime($subscribedAt, Locale::LENGTH_SHORT) : '—',
                 'canCancel' => $canManage && in_array($subscription->state, SubscriptionModel::ACTIVE_STATES, true),
                 'canErase' => $canManage && $subscription->email,
             ];
@@ -320,7 +326,7 @@ class DashboardController extends Controller
         $type = is_string($type) && in_array($type, ['subscription', 'notification'], true) ? $type : null;
         $attention = filter_var($this->request->getParam('attention', false), FILTER_VALIDATE_BOOLEAN);
         $activity = $this->_activityData($page, $pageSize, $variantId, $type, $attention);
-        $dateFormat = Craft::$app->getFormattingLocale()->getDateTimeFormat('short', Locale::FORMAT_PHP);
+        $formatter = Craft::$app->getFormatter();
         $tableData = [];
 
         foreach ($activity['entries'] as $index => $entry) {
@@ -334,7 +340,7 @@ class DashboardController extends Controller
                 ],
                 // The subscriber for lifecycle events, or the sending summary for a notification.
                 'details' => $entry['detail'] ?: '—',
-                'when' => $occurredAt?->format($dateFormat) ?? '—',
+                'when' => $occurredAt ? $formatter->asDatetime($occurredAt, Locale::LENGTH_SHORT) : '—',
             ];
         }
 
@@ -595,6 +601,17 @@ class DashboardController extends Controller
         return [$sortFields[$sortField], $direction];
     }
 
+    private function _productTypeNameOrder(int $direction): FixedOrderExpression
+    {
+        // The table shows translated names, which the database doesn't have.
+        $names = array_map(fn(ProductType $type) => Craft::t('site', $type->name), array_column(Commerce::getInstance()->getProductTypes()->getAllProductTypes(), null, 'id'));
+        (new Collator(Craft::$app->language))->asort($names);
+        $typeIds = array_keys($direction === SORT_DESC ? array_reverse($names, true) : $names);
+
+        // An empty list isn't valid SQL, and a store can have no product types yet.
+        return new FixedOrderExpression('commerceProduct.typeId', $typeIds ?: [0], Craft::$app->getDb());
+    }
+
     private function _subscriptionTableSort(mixed $sort, bool $showSite): array
     {
         if (!$sort) {
@@ -622,6 +639,21 @@ class DashboardController extends Controller
         }
 
         return [$sortFields[$sortField], $direction];
+    }
+
+    private function _siteNameOrder(int $direction): FixedOrderExpression
+    {
+        // A site's name can be an environment variable, so the database can't sort by the name the table shows. Craft's
+        // entry index sorts sections by name in the same way.
+        $sites = Craft::$app->getSites()->getAllSites();
+        $collator = new Collator(Craft::$app->language);
+        usort($sites, fn(Site $a, Site $b) => $collator->compare($a->getName(), $b->getName()));
+
+        if ($direction === SORT_DESC) {
+            $sites = array_reverse($sites);
+        }
+
+        return new FixedOrderExpression('siteId', array_map(fn(Site $site) => $site->id, $sites), Craft::$app->getDb());
     }
 
     private function _subscriptionState(mixed $state): ?string
@@ -685,7 +717,9 @@ class DashboardController extends Controller
         }
 
         if ($demand === 'past') {
-            $activeVariants = (new Query())->select('variantId')->from(Subscription::tableName())->where(['state' => SubscriptionModel::STATE_ACTIVE]);
+            // List each variant once. PostgreSQL only hashes this list while its estimated rows fit in memory. With a row for
+            // every active request, a large store passes that and rescans the list for each request, which takes minutes.
+            $activeVariants = (new Query())->select('variantId')->distinct()->from(Subscription::tableName())->where(['state' => SubscriptionModel::STATE_ACTIVE]);
             $totalQuery->andWhere(['not in', 'variantId', $activeVariants]);
             $demandQuery->andWhere(['not in', 'variantId', $activeVariants]);
         }
@@ -717,8 +751,10 @@ class DashboardController extends Controller
                 ->innerJoin(['p' => '{{%commerce_products}}'], '[[p.id]] = [[v.primaryOwnerId]]')
                 ->innerJoin(['purchasable' => '{{%commerce_purchasables}}'], '[[purchasable.id]] = [[v.id]]')
                 ->where(['or', [$like, 'purchasable.sku', $search], $titleMatches('[[v.id]]'), $titleMatches('[[p.id]]')]);
+            // List each variant once. PostgreSQL only hashes this list while its estimated rows fit in memory. With a row for
+            // every matching request, a large store passes that and rescans the list for each request, which takes minutes.
             $matchingSubscriberVariants = (new Query())
-                ->select('variantId')
+                ->select('variantId')->distinct()
                 ->from(Subscription::tableName())
                 ->where([$like, 'email', $search]);
             $searchCondition = ['or', ['in', 'variantId', $matchingCommerceVariants], ['in', 'variantId', $matchingSubscriberVariants]];
@@ -745,20 +781,23 @@ class DashboardController extends Controller
             ->leftJoin(['commerceVariant' => '{{%commerce_variants}}'], '[[commerceVariant.id]] = [[demand.variantId]]')
             ->leftJoin(['purchasable' => '{{%commerce_purchasables}}'], '[[purchasable.id]] = [[commerceVariant.id]]')
             ->leftJoin(['commerceProduct' => '{{%commerce_products}}'], '[[commerceProduct.id]] = [[commerceVariant.primaryOwnerId]]')
-            ->leftJoin(['productType' => '{{%commerce_producttypes}}'], '[[productType.id]] = [[commerceProduct.typeId]]')
             ->leftJoin(['variantSite' => '{{%elements_sites}}'], '[[variantSite.elementId]] = [[commerceVariant.id]] AND [[variantSite.siteId]] = :identitySiteId', [':identitySiteId' => $identitySiteId])
             ->leftJoin(['productSite' => '{{%elements_sites}}'], '[[productSite.elementId]] = [[commerceProduct.id]] AND [[productSite.siteId]] = :identitySiteId', [':identitySiteId' => $identitySiteId])
             ->leftJoin(['fallbackVariantSite' => '{{%elements_sites}}'], '[[fallbackVariantSite.elementId]] = [[commerceVariant.id]] AND [[fallbackVariantSite.siteId]] = :fallbackSiteId', [':fallbackSiteId' => $fallbackSiteId])
             ->leftJoin(['fallbackProductSite' => '{{%elements_sites}}'], '[[fallbackProductSite.elementId]] = [[commerceProduct.id]] AND [[fallbackProductSite.siteId]] = :fallbackSiteId', [':fallbackSiteId' => $fallbackSiteId]);
 
-        // Sort by the same site's titles that _variantsById() shows.
-        $productTitle = 'COALESCE([[productSite.title]], [[fallbackProductSite.title]])';
-        $variantTitle = 'COALESCE([[variantSite.title]], [[fallbackVariantSite.title]])';
+        // Sort by the same site's titles that _variantsById() shows. For a variant on neither of those sites, that's the
+        // first of its others, and its product's title comes from there too. The database only looks them up for those
+        // variants, so other lists don't pay for it.
+        $siteIds = implode(', ', Craft::$app->getSites()->getAllSiteIds());
+        $otherSiteTitle = fn(string $elementId) => "(SELECT [[shownTitle.title]] FROM {{%elements_sites}} {{shownSite}} INNER JOIN {{%elements_sites}} {{shownTitle}} ON [[shownTitle.elementId]] = $elementId AND [[shownTitle.siteId]] = [[shownSite.siteId]] WHERE [[shownSite.elementId]] = [[commerceVariant.id]] AND [[shownSite.siteId]] IN ($siteIds) ORDER BY [[shownSite.id]] LIMIT 1)";
+        $productTitle = "COALESCE([[productSite.title]], [[fallbackProductSite.title]], {$otherSiteTitle('[[commerceProduct.id]]')})";
+        $variantTitle = "COALESCE([[variantSite.title]], [[fallbackVariantSite.title]], {$otherSiteTitle('[[commerceVariant.id]]')})";
         $titleDirection = $direction === SORT_ASC ? 'ASC' : 'DESC';
 
         $orderedQuery->orderBy(match ($sort) {
             'title' => [new Expression("$productTitle $titleDirection"), new Expression("$variantTitle $titleDirection"), 'demand.variantId' => SORT_ASC],
-            'productType' => ['productType.name' => $direction, new Expression("$productTitle ASC"), new Expression("$variantTitle ASC"), 'demand.variantId' => SORT_ASC],
+            'productType' => [$this->_productTypeNameOrder($direction), new Expression("$productTitle ASC"), new Expression("$variantTitle ASC"), 'demand.variantId' => SORT_ASC],
             'sku' => ['purchasable.sku' => $direction, 'demand.variantId' => SORT_ASC],
             'recent' => ['demand.lastSubscriptionAt' => $direction, 'demand.variantId' => SORT_ASC],
             default => ['demand.activeCount' => $direction, 'demand.lastSubscriptionAt' => SORT_DESC, 'demand.variantId' => SORT_ASC],
@@ -871,10 +910,16 @@ class DashboardController extends Controller
      */
     private function _recentProblemCondition(): array
     {
-        return ['in', 'id', DeliveryAttempt::find()
+        $cutoff = Db::prepareDateForDb((new DateTime())->modify('-30 days'));
+        $problemAttempts = DeliveryAttempt::find()
             ->select('runId')
-            ->where(['status' => [DeliveryAttemptModel::STATUS_FAILED, DeliveryAttemptModel::STATUS_UNKNOWN]])
-            ->andWhere(['>=', 'completedAt', Db::prepareDateForDb((new DateTime())->modify('-30 days'))]),
+            ->where(['status' => [DeliveryAttemptModel::STATUS_FAILED, DeliveryAttemptModel::STATUS_UNKNOWN]]);
+
+        return ['or',
+            ['in', 'id', (clone $problemAttempts)->andWhere(['>=', 'completedAt', $cutoff])],
+            // Retention removes an ended run's failed attempts with their subscribers and keeps its counts. Recording a
+            // problem updates the run, so with no attempts left to date them, its last update stands in for them.
+            ['and', ['>=', 'dateUpdated', $cutoff], ['not in', 'id', $problemAttempts]],
         ];
     }
 
@@ -1173,7 +1218,9 @@ class DashboardController extends Controller
             ];
         }
 
-        usort($entries, fn(array $a, array $b) => strtotime((string)$b['occurredAt']) <=> strtotime((string)$a['occurredAt']));
+        // Stored dates share one format, so they sort as text, in the same order as the queries above. strtotime() would
+        // read them as system time, where the hour skipped by a spring clock change counts as the hour after it.
+        usort($entries, fn(array $a, array $b) => strcmp((string)$b['occurredAt'], (string)$a['occurredAt']));
 
         // Stored dates are UTC strings, which Twig's date filters would read as system time.
         $pageEntries = array_map(function(array $entry) {
@@ -1197,9 +1244,16 @@ class DashboardController extends Controller
         // A reviewed notification keeps its factual title but no longer asks for attention.
         $reviewed = (bool)$run->reviewedAt;
 
+        if ($run->failedCount && $run->unknownCount) {
+            return [
+                'title' => $reviewed ? 'Some notifications failed to send or were unconfirmed' : 'Notifications need review',
+                'state' => $reviewed ? 'reviewed' : 'attention',
+            ];
+        }
+
         if ($run->failedCount) {
             return [
-                'title' => $run->unknownCount ? 'Notifications need review' : ($run->sentCount ? 'Some notifications failed to send' : 'Notifications failed to send'),
+                'title' => $run->sentCount ? 'Some notifications failed to send' : 'Notifications failed to send',
                 'state' => $reviewed ? 'reviewed' : 'attention',
             ];
         }
@@ -1211,7 +1265,16 @@ class DashboardController extends Controller
         $finishedCount = (int)$run->sentCount + (int)$run->cancelledCount;
 
         if ((int)$run->selectedCount > $finishedCount) {
-            return ['title' => 'Notifications in progress', 'state' => 'open'];
+            $isSending = DeliveryAttempt::find()
+                ->where(['runId' => $run->id, 'status' => [DeliveryAttemptModel::STATUS_PENDING, DeliveryAttemptModel::STATUS_PROCESSING]])
+                ->exists();
+
+            if ($isSending) {
+                return ['title' => 'Notifications in progress', 'state' => 'open'];
+            }
+
+            // Deleting a subscription removes a send that was still waiting, so there can be nothing left to finish.
+            return ['title' => $run->sentCount ? 'Notification sending finished' : 'Notification sending stopped', 'state' => 'closed'];
         }
 
         if ($run->cancelledCount) {
@@ -1222,7 +1285,10 @@ class DashboardController extends Controller
             return ['title' => 'Notifications sent', 'state' => 'completed'];
         }
 
-        if (!(int)$run->eligibleCount) {
+        // Nobody was selected. If the stock allowed at least one, everyone waiting is on a site where the product is off.
+        $stockAllowsSelection = RecipientSelection::selectionLimit($run->notificationPolicy, $run->observedStock !== null, (int)$run->observedStock, (int)$run->subscribersPerUnit, 1, 0) > 0;
+
+        if (!(int)$run->eligibleCount || $stockAllowsSelection) {
             return ['title' => 'No subscribers to notify', 'state' => 'closed'];
         }
 

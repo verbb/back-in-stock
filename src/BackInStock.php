@@ -2,7 +2,9 @@
 namespace verbb\backinstock;
 
 use verbb\backinstock\base\PluginTrait;
+use verbb\backinstock\events\SubscriptionEvent;
 use verbb\backinstock\events\SubscriptionStateEvent;
+use verbb\backinstock\migrations\m261221_000000_commerce_foreign_keys;
 use verbb\backinstock\models\Settings;
 use verbb\backinstock\models\Subscription as SubscriptionModel;
 use verbb\backinstock\queue\jobs\EvaluateWaitingVariants;
@@ -12,25 +14,34 @@ use verbb\backinstock\variables\BackInStockVariable;
 use Craft;
 use craft\base\Element;
 use craft\base\Plugin;
+use craft\db\Query;
+use craft\db\Table;
 use craft\events\ConfigEvent;
 use craft\events\ModelEvent;
+use craft\events\PluginEvent;
 use craft\events\RegisterEmailMessagesEvent;
 use craft\events\RegisterUrlRulesEvent;
 use craft\events\RegisterUserPermissionsEvent;
+use craft\helpers\App;
+use craft\helpers\Queue as QueueHelper;
 use craft\helpers\UrlHelper;
 use craft\web\twig\variables\CraftVariable;
 use craft\web\UrlManager;
 use craft\services\Gc;
+use craft\services\Plugins;
 use craft\services\ProjectConfig;
 use craft\services\SystemMessages;
 use craft\services\UserPermissions;
 
 use yii\base\Event;
 
+use WeakMap;
+
 use craft\commerce\elements\Product;
 use craft\commerce\elements\Variant;
 use craft\commerce\events\InventoryMovementEvent;
 use craft\commerce\events\UpdateInventoryLevelEvent;
+use craft\commerce\Plugin as Commerce;
 use craft\commerce\services\Inventory;
 
 class BackInStock extends Plugin
@@ -47,7 +58,7 @@ class BackInStock extends Plugin
 
     public bool $hasCpSection = true;
     public bool $hasCpSettings = true;
-    public string $schemaVersion = '1.5.3';
+    public string $schemaVersion = '1.5.4';
 
 
     // Traits
@@ -197,29 +208,74 @@ class BackInStock extends Plugin
             $this->getService()->queueProductEvaluations($event->sender);
         });
 
+        // Restoring a variant on its own doesn't save it either. A variant restored with its product is left to the
+        // product's restore, which queues every variant once they're all back. Only the database says which it is,
+        // and the restore clears that, so it's read beforehand.
+        $restoredWithProduct = new WeakMap();
+
+        Event::on(Variant::class, Element::EVENT_BEFORE_RESTORE, function(ModelEvent $event) use ($restoredWithProduct) {
+            $restoredWithProduct[$event->sender] = (bool)(new Query())
+                ->select('deletedWithOwner')
+                ->from(Table::ELEMENTS)
+                ->where(['id' => $event->sender->id])
+                ->scalar();
+        });
+
+        Event::on(Variant::class, Element::EVENT_AFTER_RESTORE, function(Event $event) use ($restoredWithProduct) {
+            if (!($restoredWithProduct[$event->sender] ?? false)) {
+                $this->getService()->queueRestoredVariantEvaluations($event->sender);
+            }
+        });
+
         // These settings decide whether a variant counts as available, and saving them changes no stock. Project config
         // covers a save in the control panel and settings applied on deploy, where nothing else runs.
         // Settings aren't in project config until they're first saved, which adds them instead.
         $evaluateOnAvailabilityChange = function(ConfigEvent $event) {
-            $overridden = Craft::$app->getConfig()->getConfigFromFile($this->handle);
+            $fileConfig = Craft::$app->getConfig()->getConfigFromFile($this->handle);
+            $appConfig = Craft::$app->getPlugins()->pluginConfigs[$this->handle]['settings'] ?? [];
             $defaults = new Settings();
+            $saved = [];
+            $hasChanged = false;
 
             foreach (['stockThreshold' => 'intval', 'includeAvailableForPurchase' => 'boolval'] as $name => $cast) {
-                // A config file setting stays in effect whatever is saved.
-                if (array_key_exists($name, $overridden)) {
+                // A setting in the plugin's config file or the app config stays in effect whatever is saved.
+                if (array_key_exists($name, $fileConfig) || array_key_exists($name, $appConfig)) {
                     continue;
                 }
 
-                if ($cast($event->oldValue[$name] ?? $defaults->$name) !== $cast($event->newValue[$name] ?? $defaults->$name)) {
-                    Craft::$app->getQueue()->push(new EvaluateWaitingVariants());
+                $saved[$name] = $cast($event->newValue[$name] ?? $defaults->$name);
+                $hasChanged = $hasChanged || $cast($event->oldValue[$name] ?? $defaults->$name) !== $saved[$name];
+            }
 
-                    return;
-                }
+            if ($hasChanged) {
+                // Goes ahead of other jobs, so a queue runner that's part way through a list of sends stops using the
+                // old settings at its next job. Craft's queue runs lower priorities first, and the default is 1024.
+                QueueHelper::push(new EvaluateWaitingVariants([
+                    'settings' => $saved,
+                    'savedAt' => microtime(true),
+                ]), 900);
             }
         };
         Craft::$app->getProjectConfig()
             ->onAdd(ProjectConfig::PATH_PLUGINS . '.' . $this->handle . '.settings', $evaluateOnAvailabilityChange)
             ->onUpdate(ProjectConfig::PATH_PLUGINS . '.' . $this->handle . '.settings', $evaluateOnAvailabilityChange);
+
+        // Subscribers on a disabled site wait without taking a place, and enabling the site changes no stock.
+        Craft::$app->getProjectConfig()->onUpdate(ProjectConfig::PATH_SITES . '.{uid}', function(ConfigEvent $event) {
+            if (!App::parseBooleanEnv($event->oldValue['enabled'] ?? true) && App::parseBooleanEnv($event->newValue['enabled'] ?? true)) {
+                Craft::$app->getQueue()->push(new EvaluateWaitingVariants());
+            }
+        });
+
+        // Installing Back in Stock before Commerce skips its foreign keys to Commerce, and nothing else adds them later.
+        // An update that still has this migration to run adds them itself, once the tables it needs are up to date. Check
+        // for this migration rather than any pending update, as a later update won't run it again.
+        Event::on(Plugins::class, Plugins::EVENT_AFTER_INSTALL_PLUGIN, function(PluginEvent $event) {
+            if ($event->plugin instanceof Commerce && $this->getMigrator()->hasRun('m261221_000000_commerce_foreign_keys')) {
+                $migration = new m261221_000000_commerce_foreign_keys(['compact' => true]);
+                $migration->up(true);
+            }
+        });
 
         // Keeps retention and stalled-delivery recovery working on sites that never schedule the reconcile command.
         Event::on(Gc::class, Gc::EVENT_RUN, function() {
@@ -240,6 +296,10 @@ class BackInStock extends Plugin
             if ($variant) {
                 $this->getService()->queueVariantEvaluation($variant);
             }
+        });
+
+        Event::on(Subscriptions::class, Subscriptions::EVENT_AFTER_CREATE_SUBSCRIPTION, function(SubscriptionEvent $event) {
+            $this->getService()->queueNewSubscriptionEvaluation($event->subscription);
         });
     }
 
@@ -263,13 +323,13 @@ class BackInStock extends Plugin
                 'key' => 'back_in_stock_confirmation',
                 'heading' => Craft::t('craft-commerce-back-in-stock', 'When someone joins a back-in-stock list'),
                 'subject' => Craft::t('craft-commerce-back-in-stock', 'You’re on the list for {{ variant.title }}'),
-                'body' => Craft::t('craft-commerce-back-in-stock', "Thanks for your interest in {{ variant.title }}. We’ll let you know when it is available again.\n\n[Cancel this notification]({{ cancelUrl }})"),
+                'body' => $this->_systemMessageBody(Craft::t('craft-commerce-back-in-stock', "Thanks for your interest in {{ variant.title }}. We’ll let you know when it is available again.\n\n[Cancel this notification]({{ cancelUrl }})")),
             ];
             $event->messages[] = [
                 'key' => 'back_in_stock_verification',
                 'heading' => Craft::t('craft-commerce-back-in-stock', 'When someone needs to verify a back-in-stock subscription'),
                 'subject' => Craft::t('craft-commerce-back-in-stock', 'Confirm your notification for {{ variant.title }}'),
-                'body' => Craft::t('craft-commerce-back-in-stock', "Confirm that you want to hear when {{ variant.title }} is available again.\n\n[Confirm notification]({{ verifyUrl }})\n\nIf you did not make this request, you can ignore this email."),
+                'body' => $this->_systemMessageBody(Craft::t('craft-commerce-back-in-stock', "Confirm that you want to hear when {{ variant.title }} is available again.\n\n[Confirm notification]({{ verifyUrl }})\n\nIf you did not make this request, you can ignore this email.")),
             ];
             // `variant.url` is a plain string, and its `&variant=` would be encoded twice in the HTML body, once by Craft's
             // escaping and again by Markdown, so it's output raw like the `cancelUrl` and `verifyUrl` markup.
@@ -277,8 +337,17 @@ class BackInStock extends Plugin
                 'key' => 'back_in_stock_available',
                 'heading' => Craft::t('craft-commerce-back-in-stock', 'When a subscribed product is available again'),
                 'subject' => Craft::t('craft-commerce-back-in-stock', '{{ variant.title }} is back in stock'),
-                'body' => Craft::t('craft-commerce-back-in-stock', "{{ variant.title }} is available again.\n\n{% if variant.url %}[View product]({{ variant.url|raw }})\n\n{% endif %}[Cancel this notification]({{ cancelUrl }})"),
+                'body' => $this->_systemMessageBody(Craft::t('craft-commerce-back-in-stock', "{{ variant.title }} is available again.\n\n{% if variant.url %}[View product]({{ variant.url|raw }})\n\n{% endif %}[Cancel this notification]({{ cancelUrl }})")),
             ];
         });
+    }
+
+    /**
+     * Prints the variant's title so Markdown leaves it alone in the email's HTML. It's changed after translating, so a
+     * site's own translations of these messages still match, and falls back for messages composed without the title.
+     */
+    private function _systemMessageBody(string $body): string
+    {
+        return str_replace('{{ variant.title }}', '{{ variantTitle ?? variant.title }}', $body);
     }
 }

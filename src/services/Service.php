@@ -3,6 +3,8 @@ namespace verbb\backinstock\services;
 
 use verbb\backinstock\BackInStock;
 use verbb\backinstock\events\SubscriptionMessageEvent;
+use verbb\backinstock\helpers\TransportRecorder;
+use verbb\backinstock\helpers\VariantTitle;
 use verbb\backinstock\models\Log;
 use verbb\backinstock\models\Inventory;
 use verbb\backinstock\models\RestockRun as RestockRunModel;
@@ -20,13 +22,18 @@ use craft\errors\InvalidFieldException;
 use craft\helpers\App;
 use craft\helpers\ElementHelper;
 use craft\helpers\Json;
+use craft\helpers\Queue as QueueHelper;
 use craft\helpers\Template;
 use craft\helpers\UrlHelper;
+use craft\mail\Mailer;
 use craft\mail\Message;
 use craft\models\Site;
 use craft\web\twig\Environment;
 
+use yii\base\BaseObject;
 use yii\base\InvalidConfigException;
+use yii\mail\BaseMailer;
+use yii\mail\MailEvent;
 use yii\web\TooManyRequestsHttpException;
 
 use Throwable;
@@ -45,10 +52,24 @@ class Service extends Component
 
     public const EVENT_BEFORE_SEND_SUBSCRIPTION_MESSAGE = 'beforeSendSubscriptionMessage';
 
+    private const RECHECK_BATCH_SIZE = 1000;
     private const REGISTRATION_ATTEMPT_LIMIT = 10;
     private const REGISTRATION_ATTEMPT_WINDOW = 300;
     private const REGISTRATION_RATE_LIMIT_CACHE_PREFIX = 'back-in-stock:registration-rate-limit:';
     private const REGISTRATION_RATE_LIMIT_MUTEX_PREFIX = 'back-in-stock:registration-rate-limit-lock:';
+    private const SOLD_OUT_EVALUATION_PRIORITY = 1000;
+
+
+    // Properties
+    // =========================================================================
+
+    private ?array $_localeDefinitions = null;
+
+    /**
+     * Variants to look at again once the open transaction ends, by ID, each with the sites it's had a check queued for
+     * since.
+     */
+    private array $_variantsToRecheck = [];
 
 
     // Public Methods
@@ -75,10 +96,18 @@ class Service extends Component
             return false;
         }
 
-        // ERP and catalogue syncs save every variant per site, so skip those nobody depends on.
-        if (!$variant->id || !$this->_hasAvailabilityDemand($variant->id)) {
+        if (!$variant->id) {
             return false;
         }
+
+        // ERP and catalogue syncs save every variant per site, so skip those nobody depends on.
+        if (!$this->_hasAvailabilityDemand($variant->id)) {
+            $this->_recheckAfterTransaction($variant->id);
+
+            return false;
+        }
+
+        $this->_recheckAfterTransaction($variant->id, [$variant->siteId]);
 
         return $this->queueVariantEvaluation($variant);
     }
@@ -100,13 +129,37 @@ class Service extends Component
                 ->scalar() ?: null;
         }
 
-        Craft::$app->getQueue()->push(new EvaluateAvailability([
-            'variantId' => $variant->id,
-            'siteId' => $variant->siteId,
-            'soldOutRunId' => $soldOutRunId ? (int)$soldOutRunId : null,
-        ]));
+        $this->_queueEvaluation($variant->id, $variant->siteId, $soldOutRunId ? (int)$soldOutRunId : null);
 
         return true;
+    }
+
+    /**
+     * Stock can arrive after a request passes its own stock check and before it's stored, when the save that brought it
+     * finds nobody waiting. The stock is read again once the request is committed, so one of the two sees the other.
+     */
+    public function queueNewSubscriptionEvaluation(Subscription $subscription): void
+    {
+        if ($subscription->state !== SubscriptionModel::STATE_ACTIVE) {
+            return;
+        }
+
+        if (Craft::$app->getDb()->getTransaction()) {
+            $this->_recheckAfterTransaction($subscription->variantId);
+
+            return;
+        }
+
+        try {
+            $variant = $this->getLiveVariant($subscription->variantId, $subscription->siteId);
+
+            if ($variant && $this->isVariantInStock($variant)) {
+                $this->queueVariantEvaluation($variant);
+            }
+        } catch (Throwable $e) {
+            // The request is already saved, so the customer shouldn't be told that it failed.
+            BackInStock::error($e->getMessage());
+        }
     }
 
     /**
@@ -126,6 +179,19 @@ class Service extends Component
         }
 
         return $queued;
+    }
+
+    /**
+     * Restoring a variant on its own saves nothing, so stock that arrived while it was in the trash would otherwise
+     * wait for the next stock change before anyone is notified.
+     */
+    public function queueRestoredVariantEvaluations(Variant $variant): bool
+    {
+        if (!$variant->id || ElementHelper::isDraftOrRevision($variant)) {
+            return false;
+        }
+
+        return $this->_queueDemandEvaluations($variant->id);
     }
 
     /**
@@ -176,7 +242,13 @@ class Service extends Component
         $handle = trim(BackInStock::$plugin->getSettings()->stockFieldHandle ?? '');
 
         if ($handle === '') {
-            return !$variant::hasInventory() || !$variant->inventoryTracked ? null : $variant->getStock();
+            if (!$variant::hasInventory() || !$variant->inventoryTracked) {
+                return null;
+            }
+
+            // Commerce leaves a trashed variant's inventory out of its stock, but a stock sync can still sell it out or
+            // restock it while it's in the trash, and reading 0 would close a restock that still has stock.
+            return $variant->trashed ? $this->_getTrashedVariantStock($variant) : $variant->getStock();
         }
 
         try {
@@ -199,11 +271,7 @@ class Service extends Component
 
     public function getLiveVariant(int $variantId, int $siteId): ?Variant
     {
-        return Variant::find()
-            ->id($variantId)
-            ->siteId($siteId)
-            ->productStatus(Product::STATUS_LIVE)
-            ->one();
+        return $this->_findLiveVariant($variantId, $siteId);
     }
 
     public function enforceRegistrationRateLimit(?string $email): void
@@ -302,7 +370,7 @@ class Service extends Component
     public function sendSubscriptionMessage(Subscription $subscription, string $messageKey, ?string $templatePath = null, ?string $subject = null, array $variables = []): array
     {
         $site = Craft::$app->getSites()->getSiteById($subscription->siteId);
-        $variant = $site ? $this->getLiveVariant($subscription->variantId, $site->id) : null;
+        $variant = $site ? $this->_findLiveVariant($subscription->variantId, $site->id, false) : null;
 
         if (!$site || !$variant) {
             return ['status' => 'failed', 'code' => 'variant-unavailable', 'message' => 'The subscribed variant or site could not be loaded.'];
@@ -322,12 +390,12 @@ class Service extends Component
                 $oldTemplateMode = $view->getTemplateMode();
                 $sites = Craft::$app->getSites();
                 $originalSite = $sites->getCurrentSite();
-                $originalLanguage = Craft::$app->language;
+                $originalLanguage = $this->_getLanguageState();
                 $originalTwig = null;
 
                 try {
                     $sites->setCurrentSite($site);
-                    Craft::$app->language = $subscription->locale ?: $site->language;
+                    $this->_useLanguage($subscription->locale ?: $site->language);
                     $view->setTemplateMode(str_contains($templatePath, 'craft-commerce-back-in-stock/emails') ? $view::TEMPLATE_MODE_CP : $view::TEMPLATE_MODE_SITE);
                     $originalTwig = $this->_useSiteTwig($site, $originalSite);
                     $renderedTemplate = BackInStock::$plugin->getTemplates()->renderSandboxedString($templatePath, $variables);
@@ -338,7 +406,7 @@ class Service extends Component
 
                     // As in 4.1, the saved subject is a translation key, so site translation files can localise it. The
                     // subscriber's language is already current.
-                    $translatedSubject = Craft::t('craft-commerce-back-in-stock', (string)$subject, ['variant' => $variant]);
+                    $translatedSubject = $this->_translateSubject((string)$subject, $variant);
                     $renderedSubject = BackInStock::$plugin->getTemplates()->renderSandboxedString($translatedSubject, $variables);
                     $variables['subject'] = $renderedSubject;
                     $message = new Message();
@@ -352,7 +420,7 @@ class Service extends Component
 
                     $view->setTemplateMode($oldTemplateMode);
                     $sites->setCurrentSite($originalSite);
-                    Craft::$app->language = $originalLanguage;
+                    $this->_restoreLanguage($originalLanguage);
                 }
             } else {
                 // Links go to the System Message as markup, as Craft passes its own. From Twig 3.31.1 (Craft 5.12.4)
@@ -368,7 +436,8 @@ class Service extends Component
 
             $message->siteId = $site->id;
             $message->language = $subscription->locale ?: $site->language;
-            $message->setTo($subscription->email);
+            // Requests saved by earlier versions can still have invisible characters in their address.
+            $message->setTo(Log::cleanEmail($subscription->email));
 
             if ($sender = $this->_getSender($site)) {
                 $message->setFrom($sender);
@@ -382,27 +451,83 @@ class Service extends Component
             ]);
             $this->trigger(self::EVENT_BEFORE_SEND_SUBSCRIPTION_MESSAGE, $event);
 
+            // Added after the event, so it's there even when a listener replaces all the System Message's variables.
+            if ($message->key !== null) {
+                $message->variables['variantTitle'] ??= new VariantTitle($message);
+            }
+
             if (!$event->isValid) {
                 return ['status' => 'cancelled', 'code' => 'send-cancelled', 'message' => 'Message delivery was cancelled by an event listener.'];
             }
+
+            $mailer = Craft::$app->getMailer();
         } catch (Throwable $e) {
             return $this->_messageNotAttempted($e);
+        }
+
+        $recorder = TransportRecorder::start($mailer);
+        $sendEvents = [];
+        $isPastSend = false;
+        $keepEvent = function(MailEvent $event) use ($message, &$sendEvents): void {
+            if ($event->message === $message) {
+                $sendEvents[] = $event;
+            }
+        };
+        $markPastSend = function(MailEvent $event) use ($message, &$isPastSend): void {
+            $isPastSend = $isPastSend || $event->message === $message;
+        };
+
+        if ($mailer instanceof BaseMailer) {
+            // These run before any other listener. The first is read after the send, so it sees a cancellation by any of them,
+            // and the second still runs when a later listener throws.
+            $mailer->on(BaseMailer::EVENT_BEFORE_SEND, $keepEvent, null, false);
+            $mailer->on(BaseMailer::EVENT_AFTER_SEND, $markPastSend, null, false);
         }
 
         try {
-            if (!Craft::$app->getMailer()->send($message)) {
-                return ['status' => 'failed', 'code' => 'mailer-rejected', 'message' => $message->error?->getMessage() ?? 'The mailer did not accept the message.'];
+            if ($mailer->send($message)) {
+                return ['status' => 'sent', 'code' => null, 'message' => null];
             }
 
-            return ['status' => 'sent', 'code' => null, 'message' => null];
+            $exception = $recorder?->getException() ?? $message->error;
+
+            $isCancelled = $sendEvents && !array_filter($sendEvents, fn(MailEvent $event) => $event->isValid);
+
+            // An event listener cancelled the message, so the transport was never given it.
+            if ($isCancelled && !$recorder?->wasUsed()) {
+                return ['status' => 'failed', 'code' => 'mailer-rejected', 'message' => $exception ? $this->_getErrorText($exception) : 'The mailer did not accept the message.'];
+            }
         } catch (TwigError $e) {
             // Craft renders System Messages inside send(), before anything reaches the transport.
-            return $this->_messageNotAttempted($e);
-        } catch (Throwable $e) {
-            BackInStock::error($e->getMessage());
+            if (!$isPastSend && !$recorder?->wasUsed()) {
+                return $this->_messageNotAttempted($e);
+            }
 
-            return ['status' => 'unknown', 'code' => 'mailer-exception', 'message' => mb_substr($e->getMessage(), 0, 1024)];
+            // Anything rendered later belongs to an event listener, and the message may already have been accepted.
+            $exception = $e;
+        } catch (Throwable $e) {
+            if (!$recorder?->wasUsed() && $this->_isBeforeTransport($e)) {
+                return $this->_messageNotAttempted($e);
+            }
+
+            $exception = $e;
+        } finally {
+            $recorder?->stop();
+
+            if ($mailer instanceof BaseMailer) {
+                $mailer->off(BaseMailer::EVENT_BEFORE_SEND, $keepEvent);
+                $mailer->off(BaseMailer::EVENT_AFTER_SEND, $markPastSend);
+            }
         }
+
+        $errorText = $exception ? $this->_getErrorText($exception) : 'The mailer did not confirm that the message was sent.';
+        BackInStock::error($errorText);
+
+        if ($recorder?->hasDefinitelyFailed()) {
+            return ['status' => 'failed', 'code' => 'mailer-rejected', 'message' => $errorText];
+        }
+
+        return ['status' => 'unknown', 'code' => 'mailer-exception', 'message' => $errorText];
     }
 
     /**
@@ -414,7 +539,7 @@ class Service extends Component
         $oldTemplateMode = $view->getTemplateMode();
         $sites = Craft::$app->getSites();
         $originalSite = $sites->getCurrentSite();
-        $originalLanguage = Craft::$app->language;
+        $originalLanguage = $this->_getLanguageState();
 
         // 4.1's template getters fell back to the bundled template, and 4.1-era code passes their result here. Since 4.2
         // they return null for "use the System Message", which this legacy path can't send, so keep the 4.1 fallback.
@@ -430,7 +555,7 @@ class Service extends Component
             return false;
         }
 
-        $variant = $this->getLiveVariant($log->variantId, $site->id);
+        $variant = $this->_findLiveVariant($log->variantId, $site->id, false);
 
         if (!$variant) {
             $error = Craft::t('craft-commerce-back-in-stock', 'Could not find Variant for Back In Stock Notification email.');
@@ -441,10 +566,11 @@ class Service extends Component
         }
 
         $sites->setCurrentSite($site);
-        Craft::$app->language = $log->locale ?: $site->language;
         $originalTwig = null;
 
         try {
+            $this->_useLanguage($log->locale ?: $site->language);
+
             if (str_contains((string)$templatePath, 'craft-commerce-back-in-stock/emails')) {
                 $view->setTemplateMode($view::TEMPLATE_MODE_CP);
             } else {
@@ -454,9 +580,7 @@ class Service extends Component
             $originalTwig = $this->_useSiteTwig($site, $originalSite);
 
             // Make sure that the subject is correct for the preheader text.
-            $subject = Craft::t('craft-commerce-back-in-stock', $subject, [
-                'variant' => $variant,
-            ]);
+            $subject = $this->_translateSubject($subject, $variant);
 
             $subject = BackInStock::$plugin->getTemplates()->renderSandboxedString($subject, [
                 'variant' => $variant,
@@ -493,7 +617,7 @@ class Service extends Component
                 $newEmail->setFrom($sender);
             }
 
-            $newEmail->setTo($log->email);
+            $newEmail->setTo(Log::cleanEmail($log->email));
             $newEmail->setSubject($subject);
             $newEmail->setHtmlBody($view->renderTemplate($templatePath, $renderVariables));
 
@@ -528,7 +652,7 @@ class Service extends Component
 
             $view->setTemplateMode($oldTemplateMode);
             $sites->setCurrentSite($originalSite);
-            Craft::$app->language = $originalLanguage;
+            $this->_restoreLanguage($originalLanguage);
         }
     }
 
@@ -537,10 +661,33 @@ class Service extends Component
     // =========================================================================
 
     /**
+     * Totals the available stock across the variant's store locations, as Commerce's own stock does for a live variant.
+     */
+    private function _getTrashedVariantStock(Variant $variant): int
+    {
+        if (!$variant->inventoryItemId) {
+            return 0;
+        }
+
+        $commerce = Commerce::getInstance();
+        $stock = 0;
+
+        foreach ($commerce->getInventoryLocations()->getInventoryLocations($variant->getStore()->id) as $location) {
+            $level = $commerce->getInventory()->getInventoryLevel($variant->inventoryItemId, $location, true);
+
+            if ($level && $level->availableTotal > 0) {
+                $stock += $level->availableTotal;
+            }
+        }
+
+        return $stock;
+    }
+
+    /**
      * Inventory events aren't tied to a site, and the current site says nothing about which stores the change affects.
      * Every completed order moves stock, so this also queues nothing unless a subscriber or an open run depends on the result.
      */
-    private function _queueDemandEvaluations(int $variantId, bool $observeSellOut = false): bool
+    private function _queueDemandEvaluations(int $variantId, bool $observeSellOut = false, array $queuedSiteIds = []): bool
     {
         $siteIds = Subscription::find()
             ->select('siteId')
@@ -564,13 +711,14 @@ class Service extends Component
                 continue;
             }
 
-            $storeSiteIds = $stores->getAllSitesForStore($store)->pluck('id')->all();
+            // A disabled site is a null in the list during a storefront request, and its ID would queue an evaluation of site 0.
+            $storeSiteIds = $stores->getAllSitesForStore($store)->filter()->pluck('id')->all();
             array_push($siteIds, ...$storeSiteIds);
 
             // A sell-out has to reach the job, because stock can come back before the queue runs and the job would
-            // then reuse the old restock, whose places are already used up.
+            // then reuse the old restock, whose places are already used up. That applies to a trashed product too.
             if ($observeSellOut && $storeSiteIds) {
-                $variant = Variant::find()->id($variantId)->siteId($storeSiteIds)->status(null)->one();
+                $variant = Variant::find()->id($variantId)->siteId($storeSiteIds)->status(null)->trashed(null)->one();
 
                 if ($variant && !$this->isVariantInStock($variant)) {
                     $soldOutRunIds[(int)$storeId] = (int)$runId;
@@ -578,23 +726,100 @@ class Service extends Component
             }
         }
 
-        $siteIds = array_unique(array_map('intval', $siteIds));
+        $siteIds = array_diff(array_unique(array_map('intval', $siteIds)), $queuedSiteIds);
+        $this->_recheckAfterTransaction($variantId, $siteIds);
 
         foreach ($siteIds as $siteId) {
-            Craft::$app->getQueue()->push(new EvaluateAvailability([
-                'variantId' => $variantId,
-                'siteId' => $siteId,
-                'soldOutRunId' => $soldOutRunIds[$stores->getStoreBySiteId($siteId)?->id] ?? null,
-            ]));
+            $this->_queueEvaluation($variantId, $siteId, $soldOutRunIds[$stores->getStoreBySiteId($siteId)?->id] ?? null);
         }
 
         return $siteIds !== [];
+    }
+
+    /**
+     * The sold-out restock's sends are already queued, and a worker catching up would run them first and email under
+     * it while the stock is back. Craft's queue runs lower priorities first, so the close comes before those sends.
+     */
+    private function _queueEvaluation(int $variantId, int $siteId, ?int $soldOutRunId): void
+    {
+        QueueHelper::push(new EvaluateAvailability([
+            'variantId' => $variantId,
+            'siteId' => $siteId,
+            'soldOutRunId' => $soldOutRunId,
+        ]), $soldOutRunId ? self::SOLD_OUT_EVALUATION_PRIORITY : null);
     }
 
     private function _hasAvailabilityDemand(int $variantId): bool
     {
         return Subscription::find()->where(['variantId' => $variantId, 'state' => SubscriptionModel::STATE_ACTIVE])->exists()
             || RestockRun::find()->where(['variantId' => $variantId])->andWhere(['not', ['availabilityKey' => null]])->exists();
+    }
+
+    /**
+     * A customer can sign up or confirm their request while the variant is being saved. They still see the old stock, and
+     * on MySQL the save can't see them however late it looks, so look again once it's committed. A check that's queued
+     * during the save already covers its own site.
+     */
+    private function _recheckAfterTransaction(int $variantId, array $queuedSiteIds = []): void
+    {
+        $db = Craft::$app->getDb();
+
+        if (!$db->getTransaction() || ($queuedSiteIds && !isset($this->_variantsToRecheck[$variantId]))) {
+            return;
+        }
+
+        // One look covers every variant saved in the transaction.
+        if (!$this->_variantsToRecheck) {
+            $db->onAfterTransaction(fn() => $this->_recheckVariants());
+        }
+
+        $this->_variantsToRecheck[$variantId] = [...($this->_variantsToRecheck[$variantId] ?? []), ...$queuedSiteIds];
+    }
+
+    private function _recheckVariants(): void
+    {
+        $variants = $this->_variantsToRecheck;
+        $this->_variantsToRecheck = [];
+
+        try {
+            // Reads outside a transaction can go to a replica, which may not have the newest requests yet.
+            Craft::$app->getDb()->usePrimary(function() use ($variants) {
+                foreach (array_chunk(array_keys($variants), self::RECHECK_BATCH_SIZE) as $batch) {
+                    $variantIdsInDemand = Subscription::find()
+                        ->select('variantId')
+                        ->where(['variantId' => $batch, 'state' => SubscriptionModel::STATE_ACTIVE])
+                        ->union(RestockRun::find()->select('variantId')->where(['variantId' => $batch])->andWhere(['not', ['availabilityKey' => null]]))
+                        ->column();
+
+                    foreach ($variantIdsInDemand as $variantId) {
+                        $this->_queueDemandEvaluations((int)$variantId, true, $variants[$variantId]);
+                    }
+                }
+            });
+        } catch (Throwable $e) {
+            // The variants are already saved, so an error here mustn't make the save look like it failed.
+            BackInStock::error($e->getMessage());
+        }
+    }
+
+    /**
+     * Commerce's catalog prices are the signed-in user's unless a customer is set. During an email that's whoever's
+     * browser runs the queue, so emails pass `false` for the price every customer gets.
+     */
+    private function _findLiveVariant(int $variantId, int $siteId, int|false|null $customerId = null): ?Variant
+    {
+        // A disabled site's storefront isn't public, so nothing on it can be bought. Craft only hides disabled sites from
+        // guest requests, so check it here or the outcome would depend on which queue runner picked the job up.
+        if (!Craft::$app->getSites()->getSiteById($siteId, true)?->getEnabled()) {
+            return null;
+        }
+
+        return Variant::find()
+            ->id($variantId)
+            ->siteId($siteId)
+            ->productStatus(Product::STATUS_LIVE)
+            ->forCustomer($customerId)
+            ->one();
     }
 
     /**
@@ -622,32 +847,113 @@ class Service extends Component
     }
 
     /**
+     * `{variant}` has always been replaced with the variant's title here, before Twig runs. The second placeholder is
+     * `{{variant}}`, Twig written without spaces, which that replacement would otherwise break. The longer one wins.
+     */
+    private function _translateSubject(string $subject, Variant $variant): string
+    {
+        return Craft::t('craft-commerce-back-in-stock', $subject, [
+            'variant' => $variant,
+            '{variant}' => '{{ variant }}',
+        ]);
+    }
+
+    /**
      * Twig resolves globals such as `currentSite`, `siteName` and `siteUrl` once per environment, so rendering for
      * another site in the same process (the web queue runner handles every site's jobs in one request) would reuse the
      * first site's values, or leave this site's behind for the next email. Like Craft's own mailer, a site switch gets
-     * a fresh environment for the current template mode. Returns the environment to restore, if one was replaced.
+     * a fresh environment for the current template mode. So does a site that was already current when Craft's mailer
+     * filled the shared environment while sending another site's message. Otherwise the shared environment stays, with
+     * anything a module added to it. Returns the environment to restore, if one was replaced.
      */
     private function _useSiteTwig(Site $site, Site $originalSite): ?Environment
     {
         $view = Craft::$app->getView();
 
         // View::setTwig() arrived in Craft 5.6, and earlier releases keep the shared environment as before.
-        if ($site->id === $originalSite->id || !method_exists($view, 'setTwig')) {
+        if (!method_exists($view, 'setTwig')) {
             return null;
         }
 
         $originalTwig = $view->getTwig();
+
+        if ($site->id === $originalSite->id && ($originalTwig->getGlobals()['currentSite'] ?? null)?->id === $site->id) {
+            return null;
+        }
+
         $view->setTwig($view->createTwig());
 
         return $originalTwig;
+    }
+
+    /**
+     * Craft creates its locale, formatting locale and formatter once per process, and in the control panel the
+     * formatting locale is the signed-in user's own. The web queue runner would keep formatting every customer's prices,
+     * numbers and dates that way, so an email sets all three along with the language.
+     */
+    private function _useLanguage(string $language): void
+    {
+        $app = Craft::$app;
+        $app->language = $language;
+        $locale = $app->getI18n()->getLocaleById($language);
+        $components = [
+            'locale' => $locale,
+            'formattingLocale' => $locale,
+            'formatter' => fn() => Craft::$app->getFormattingLocale()->getFormatter(),
+        ];
+
+        foreach ($components as $id => $component) {
+            $definition = $this->_localeDefinitions[$id] ?? null;
+
+            // Creating them again from the app config keeps a project's own setup, and what a console worker sends. An
+            // object is only what an earlier switch in this process left there, such as one of Commerce's emails.
+            if ($definition && !$definition instanceof BaseObject && ($id !== 'formattingLocale' || !$app->getRequest()->getIsCpRequest())) {
+                $component = $definition;
+            }
+
+            $app->set($id, $component);
+        }
+    }
+
+    /**
+     * Components that don't exist yet are kept as definitions, so they're still created when something first needs them.
+     */
+    private function _getLanguageState(): array
+    {
+        $app = Craft::$app;
+        $definitions = array_intersect_key($app->getComponents(), array_flip(['locale', 'formattingLocale', 'formatter']));
+        // Restoring a component replaces its definition, so the app config's own are remembered from the first email.
+        $this->_localeDefinitions ??= $definitions;
+        $components = [];
+
+        foreach ($definitions as $id => $definition) {
+            $components[$id] = $app->has($id, true) ? $app->get($id) : $definition;
+        }
+
+        return ['language' => $app->language, 'components' => $components];
+    }
+
+    private function _restoreLanguage(array $state): void
+    {
+        Craft::$app->language = $state['language'];
+        Craft::$app->setComponents($state['components']);
     }
 
     private function _messageNotAttempted(Throwable $exception): array
     {
         BackInStock::error($exception->getMessage());
 
-        // No mail left the system, so this is a definite failure that can be retried once the template is fixed.
-        return ['status' => 'failed', 'code' => 'render-failed', 'message' => mb_substr($exception->getMessage(), 0, 1024)];
+        // No mail left the system, so this is a definite failure that can be retried once the template or sender is fixed.
+        return ['status' => 'failed', 'code' => 'render-failed', 'message' => $this->_getErrorText($exception)];
+    }
+
+    /**
+     * A mail server or listener can answer in another encoding, and the database refuses text that isn't valid UTF-8,
+     * which would leave the outcome unsaved. PHP 8.3 cleans it in mb_substr(), but PHP 8.2 doesn't.
+     */
+    private function _getErrorText(Throwable $exception): string
+    {
+        return mb_substr(mb_scrub($exception->getMessage(), 'UTF-8'), 0, 1024, 'UTF-8');
     }
 
     private function _rejectRegistrationAttempt(int $retryAfter): never
@@ -659,5 +965,32 @@ class Service extends Component
         }
 
         throw new TooManyRequestsHttpException(Craft::t('craft-commerce-back-in-stock', 'Too many notification requests. Please try again later.'));
+    }
+
+    /**
+     * Craft's mailer finishes a message, such as adding the default sender, and runs its `beforeSend` listeners before it
+     * uses the transport. An exception from either means nothing was sent. Another mailer class can send in its own way, and
+     * later steps run once the message may have been accepted, so neither of those counts.
+     */
+    private function _isBeforeTransport(Throwable $exception): bool
+    {
+        $steps = [];
+
+        // The trace starts where the exception was thrown, so this puts the mailer's own calls in the order they were made.
+        foreach ($exception->getTrace() as $frame) {
+            if ($frame['function'] === 'sendSubscriptionMessage') {
+                break;
+            }
+
+            if (is_a($frame['class'] ?? '', BaseMailer::class, true)) {
+                array_unshift($steps, [$frame['class'], $frame['function']]);
+            }
+        }
+
+        if (($steps[0] ?? null) !== [Mailer::class, 'send']) {
+            return false;
+        }
+
+        return ($steps[1] ?? null) !== [BaseMailer::class, 'send'] || ($steps[2][1] ?? null) === 'beforeSend';
     }
 }

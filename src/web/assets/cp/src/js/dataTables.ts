@@ -54,12 +54,13 @@ function statusCell(presentation: Presentation) {
     return presentation.url ? html`<a href=${presentation.url}>${content}</a>` : content;
 }
 
-// Narrow cells otherwise split addresses at any character; allow breaks only before the domain and at hyphens.
+// Narrow cells otherwise split addresses at any character; allow breaks only before the domain and at hyphens. Columns
+// using this set `wrap: false` to lift the table's cell width limit, so the table scrolls when an address needs more room.
 function emailCell(value: unknown) {
     const text = String(value ?? '');
     const at = text.indexOf('@');
-    if (at < 1 || /\s/.test(text)) return text;
-    return html`<span style="overflow-wrap: normal; word-break: normal;">${text.slice(0, at)}<wbr>${text.slice(at)}</span>`;
+    const content = at < 1 || /\s/.test(text) ? text : html`${text.slice(0, at)}<wbr>${text.slice(at)}`;
+    return html`<span style="white-space: normal;">${content}</span>`;
 }
 
 function productCell(row: DataTableRow) {
@@ -80,7 +81,7 @@ function columns(config: TableConfig): DataTableColumn[] {
         { id: 'latestRequest', label: t('Latest Request'), wrap: false, sortable: true },
     ];
     if (config.kind === 'subscriptions') return [
-        { id: 'subscriber', label: t('Subscriber'), sortable: true, hideable: false, renderCell: ({ value }) => emailCell(value) },
+        { id: 'subscriber', label: t('Subscriber'), sortable: true, hideable: false, wrap: false, renderCell: ({ value }) => emailCell(value) },
         { id: 'state', label: t('State'), type: 'custom', sortable: true, wrap: false,
             value: row => (row.state as Presentation).label,
             renderCell: ({ row }) => statusCell(row.state as Presentation) },
@@ -90,7 +91,7 @@ function columns(config: TableConfig): DataTableColumn[] {
     // Lifecycle activity is intentionally chronological, not arbitrarily sortable.
     return [
         { id: 'event', label: t('Event'), hideable: false, renderCell: ({ value }) => statusCell(value as Presentation) },
-        { id: 'details', label: t('Details'), renderCell: ({ value }) => emailCell(value) },
+        { id: 'details', label: t('Details'), wrap: false, renderCell: ({ value }) => emailCell(value) },
         { id: 'when', label: t('When'), wrap: false },
     ];
 }
@@ -207,6 +208,54 @@ function subscriptionActions(table: PkDataTable): void {
     });
 }
 
+// Plugin Kit saves the current sort with every View change. On a page opened with a sort in its URL, that sort takes
+// priority without replacing the saved one, so the saved sort is kept until someone picks a sort on this page.
+function linkSortStorage(table: PkDataTable): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> {
+    const sortKey = (sort: unknown) => JSON.stringify(Array.isArray(sort) ? sort.map(item => [item?.id, item?.direction]) : []);
+    let linkSort = sortKey(table.query.sort);
+    let savedSort: unknown;
+    let sorted = false;
+    // Checked on every write, as going straight to the default sort clears the preferences without saving them first.
+    const hasSorted = () => (sorted ||= sortKey(table.query.sort) !== linkSort);
+    // Only Use defaults changes the view and the query together. It gives up the saved sort, even when the table is
+    // already in its default order, and the order it leaves isn't one that anyone picked.
+    let viewChanged = false;
+    table.addEventListener('pk-view-change', () => {
+        viewChanged = true;
+        queueMicrotask(() => { viewChanged = false; });
+    });
+    table.addEventListener('pk-query-change', () => {
+        if (!viewChanged) return;
+        savedSort = undefined;
+        sorted = false;
+        linkSort = sortKey(table.query.sort);
+    });
+    // Storage is read on each call, so access errors stay inside Plugin Kit's own handling.
+    return {
+        getItem(key) {
+            const raw = localStorage.getItem(key);
+            try {
+                savedSort = raw ? JSON.parse(raw)?.sort : undefined;
+            } catch {
+                savedSort = undefined;
+            }
+            return raw;
+        },
+        setItem(key, value) {
+            const { sort, ...preferences } = JSON.parse(value);
+            localStorage.setItem(key, JSON.stringify(hasSorted() ? { ...preferences, sort } : savedSort === undefined ? preferences : { ...preferences, sort: savedSort }));
+        },
+        removeItem(key) {
+            // Back to the default view and the link's sort, which still leaves a saved sort to keep.
+            if (!hasSorted() && savedSort !== undefined) {
+                localStorage.setItem(key, JSON.stringify({ sort: savedSort }));
+            } else {
+                localStorage.removeItem(key);
+            }
+        },
+    };
+}
+
 function mount(container: HTMLElement): void {
     const config = JSON.parse(container.dataset.bisTable ?? '{}') as TableConfig;
     const table = document.createElement('pk-data-table') as PkDataTable;
@@ -251,6 +300,7 @@ function mount(container: HTMLElement): void {
             key: `back-in-stock:${config.kind}`,
             userId: config.userId,
             restoreSort: !explicitSort,
+            storage: explicitSort ? linkSortStorage(table) : undefined,
         });
     }
     if (config.kind === 'subscriptions') {

@@ -139,14 +139,11 @@ class m261005_000000_subscription_lifecycle extends Migration
             ->from('{{%backinstock_records}}')
             ->all($this->db);
 
+        $siteStoreIds = $this->_getSiteStoreIds();
         $fallbackStoreId = null;
 
         foreach ($subscriptions as $subscription) {
-            $storeId = (new \craft\db\Query())
-                ->select('storeId')
-                ->from('{{%commerce_site_stores}}')
-                ->where(['siteId' => $subscription['siteId']])
-                ->scalar($this->db);
+            $storeId = $siteStoreIds[$subscription['siteId']] ?? null;
 
             // Deleting a site removes its Commerce store mapping straight away, but its requests stay until garbage
             // collection removes the soft-deleted site. Those rows can never be sent, so they're filed under the
@@ -172,6 +169,9 @@ class m261005_000000_subscription_lifecycle extends Migration
             $state = $isNotified ? 'notified' : ($isDeliverable ? 'active' : 'cancelled');
 
             $this->update('{{%backinstock_records}}', [
+                // Project config can still bring a deleted site back, and a request that holds this key stops the customer
+                // asking again there. So only a waiting request keeps it, as with every other way a request ends.
+                'pendingKey' => $isWaiting ? $subscription['pendingKey'] : null,
                 'recipientKey' => Subscription::createRecipientKey($email),
                 'storeId' => (int)$storeId,
                 'state' => $state,
@@ -186,15 +186,42 @@ class m261005_000000_subscription_lifecycle extends Migration
         $this->alterColumn('{{%backinstock_records}}', 'storeId', $this->integer()->notNull());
     }
 
+    private function _getSiteStoreIds(): array
+    {
+        if ($this->_hasSiteStores()) {
+            return (new \craft\db\Query())
+                ->select(['siteId', 'storeId'])
+                ->from('{{%commerce_site_stores}}')
+                ->pairs($this->db);
+        }
+
+        // Match what Commerce's own update is about to do, which is give its only store to every site that isn't deleted.
+        $siteIds = (new \craft\db\Query())
+            ->select('id')
+            ->from('{{%sites}}')
+            ->where(['dateDeleted' => null])
+            ->column($this->db);
+
+        return array_fill_keys($siteIds, $this->_getPrimaryStoreId());
+    }
+
     private function _getPrimaryStoreId(): ?int
     {
+        // Commerce 4 has a single store, with no column to mark it as the primary one.
         $storeId = (new \craft\db\Query())
             ->select('id')
             ->from('{{%commerce_stores}}')
-            ->orderBy(['primary' => SORT_DESC, 'id' => SORT_ASC])
+            ->orderBy($this->_hasSiteStores() ? ['primary' => SORT_DESC, 'id' => SORT_ASC] : ['id' => SORT_ASC])
             ->scalar($this->db);
 
         return $storeId ? (int)$storeId : null;
+    }
+
+    private function _hasSiteStores(): bool
+    {
+        // Craft runs plugin migrations in order of plugin name, so updating from Craft 4 gets here before Commerce 5 has
+        // created this table.
+        return $this->db->tableExists('{{%commerce_site_stores}}');
     }
 
     private function _addForeignKeyIfMissing(string $table, array $columns, string $refTable, string $delete): void

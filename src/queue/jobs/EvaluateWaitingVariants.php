@@ -14,11 +14,28 @@ use yii\queue\RetryableJobInterface;
  */
 class EvaluateWaitingVariants extends BaseJob implements RetryableJobInterface
 {
+    // Properties
+    // =========================================================================
+
+    /**
+     * The saved availability settings, when saving them is what queued the job.
+     */
+    public array $settings = [];
+    public ?float $savedAt = null;
+
+
     // Public Methods
     // =========================================================================
 
     public function execute($queue): void
     {
+        // Craft loads settings once per process, so a queue runner that was already going when these were saved would
+        // check stock with the old ones, here and in every later evaluation and send. A process started since then
+        // keeps the settings it loaded, which can be newer than these if this job is a late retry.
+        if ($this->savedAt > YII_BEGIN_TIME) {
+            BackInStock::$plugin->getSettings()->setAttributes($this->settings, false);
+        }
+
         BackInStock::$plugin->getService()->queueWaitingEvaluations();
     }
 
@@ -30,8 +47,9 @@ class EvaluateWaitingVariants extends BaseJob implements RetryableJobInterface
 
     public function canRetry($attempt, $error): bool
     {
-        // A run that stopped part way has queued some evaluations already, and queueing them again does no harm.
-        return $attempt < 3;
+        // A run that stopped part way has queued some evaluations already, and queueing them again does no harm. Without
+        // the plugin a retry can't succeed, and waiting for it would hold up other jobs for as long as the TTR.
+        return BackInStock::$plugin && $attempt < 3;
     }
 
 
@@ -40,6 +58,8 @@ class EvaluateWaitingVariants extends BaseJob implements RetryableJobInterface
 
     protected function defaultDescription(): ?string
     {
-        return Craft::t('craft-commerce-back-in-stock', 'Queueing back-in-stock availability checks');
+        // Craft reads this around running the job, also when the plugin is disabled or uninstalled and its translations
+        // aren't registered. An error here would stop the queue for every other job.
+        return BackInStock::$plugin ? Craft::t('craft-commerce-back-in-stock', 'Queueing back-in-stock availability checks') : 'Queueing back-in-stock availability checks';
     }
 }

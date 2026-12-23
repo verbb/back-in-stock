@@ -44,7 +44,7 @@ Event::on(
 
 ### The `afterChangeSubscriptionState` Event
 
-The event that is triggered after an existing subscription is verified, cancelled, expired, or notified. The event contains the previous and new states. Its `source` is `verification`, `delivery`, `reconciliation`, or the source supplied when the subscription was cancelled.
+The event that is triggered after an existing subscription is verified, activated by a repeat submission, cancelled, expired, or notified. The event contains the previous and new states. Its `source` is `verification`, `resubmission`, `delivery`, `reconciliation`, or the source supplied when the subscription was cancelled. A `resubmission` source means a request that was waiting for verification became active because the customer submitted the form again after **Require Email Verification** was turned off.
 
 ```php
 use verbb\backinstock\events\SubscriptionStateEvent;

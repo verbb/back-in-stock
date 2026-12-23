@@ -105,18 +105,18 @@ class BaseController extends Controller
             $subscription = Subscription::findOne($log->id);
 
             if ($subscription && $settings->requireVerification) {
-                BackInStock::$plugin->getSubscriptions()->queueVerification($subscription);
+                // An identical submission can already have queued the email while listeners ran.
+                BackInStock::$plugin->getSubscriptions()->resendStaleVerification($subscription);
             } elseif ($subscription && $settings->sendConfirmation) {
                 Craft::$app->getQueue()->push(new SendSubscriptionMessage([
                     'subscriptionId' => $subscription->id,
                     'messageKey' => 'back_in_stock_confirmation',
-                    'template' => $settings->getConfirmationEmailTemplate(),
-                    'subject' => $settings->getConfirmationEmailSubject(),
                 ]));
             }
         } elseif ($pendingKey = $log->getPendingIdentityKey()) {
+            // A listener can change the email, site or locale before saving, so what was posted might not find the request.
             // A request left in a store the site used to belong to can share the identity, but it isn't this one.
-            $subscription = Subscription::findOne(['pendingKey' => $pendingKey, 'storeId' => Commerce::getInstance()->getStores()->getStoreBySiteId($log->siteId)?->id]);
+            $subscription = Subscription::findOne($log->getDuplicateId() ?? ['pendingKey' => $pendingKey, 'storeId' => Commerce::getInstance()->getStores()->getStoreBySiteId($log->siteId)?->id]);
 
             if ($subscription) {
                 BackInStock::$plugin->getSubscriptions()->resubmit($subscription);
@@ -144,7 +144,7 @@ class BaseController extends Controller
     {
         $id = filter_var($this->request->getRequiredParam('id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => self::MAX_ID]]);
         $token = $this->request->getRequiredParam('verificationToken');
-        $wasConfirmed = $id !== false && BackInStock::$plugin->getSubscriptions()->getById($id)?->state === SubscriptionModel::STATE_ACTIVE;
+        $wasConfirmed = $id !== false && in_array(BackInStock::$plugin->getSubscriptions()->getById($id)?->state, [SubscriptionModel::STATE_ACTIVE, SubscriptionModel::STATE_NOTIFIED], true);
         $verified = $id !== false && is_string($token) && BackInStock::$plugin->getSubscriptions()->verify($id, $token);
         $message = match (true) {
             !$verified => Craft::t('craft-commerce-back-in-stock', 'This verification link is invalid or has expired.'),

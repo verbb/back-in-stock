@@ -39,6 +39,8 @@ class EvaluateAvailability extends BaseJob
 
     protected function defaultDescription(): ?string
     {
-        return Craft::t('craft-commerce-back-in-stock', 'Evaluating back-in-stock availability');
+        // Craft reads this around running the job, also when the plugin is disabled or uninstalled and its translations
+        // aren't registered. An error here would stop the queue for every other job.
+        return BackInStock::$plugin ? Craft::t('craft-commerce-back-in-stock', 'Evaluating back-in-stock availability') : 'Evaluating back-in-stock availability';
     }
 }

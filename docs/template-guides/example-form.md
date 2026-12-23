@@ -4,12 +4,12 @@ Back in Stock deliberately provides an action rather than storefront markup or a
 
 ```twig
 {% set variant = product.defaultVariant %}
+{% set submittedEmail = craft.app.request.getBodyParam('email') %}
 
 {% if variant and not craft.backInStock.isVariantInStock(variant) %}
     <form method="post">
         {{ csrfInput() }}
         {{ actionInput('craft-commerce-back-in-stock/base/register-interest') }}
-        {{ redirectInput(product.url) }}
         {{ hiddenInput('variantId', variant.id) }}
 
         <label for="back-in-stock-email">Email address</label>
@@ -17,7 +17,7 @@ Back in Stock deliberately provides an action rather than storefront markup or a
             id="back-in-stock-email"
             type="email"
             name="email"
-            value="{{ currentUser ? currentUser.email : '' }}"
+            value="{{ submittedEmail is string ? submittedEmail : (currentUser.email ?? '') }}"
             autocomplete="email"
             required
         >
@@ -29,6 +29,8 @@ Back in Stock deliberately provides an action rather than storefront markup or a
 
 `craft.backInStock.isVariantInStock()` applies the same rules as the registration action, including `stockThreshold`, `includeAvailableForPurchase` and [`stockFieldHandle`](docs:get-started/configuration#stockfieldhandle). Use it instead of `variant.hasStock()`, which only reads Commerce inventory: a variant with inventory tracking disabled always has stock, so the form would never appear.
 
+After a successful submission, customers return to the page the form is on, without its query string or page number. To send them somewhere else, add `{{ redirectInput('thanks') }}` to the form, using the path you want.
+
 Craft places the success message in the `notice` flash and validation or rate-limit failures in the `error` flash. Render those through the project’s usual flash-message component.
 
 ## Variant Selectors
@@ -36,14 +38,18 @@ Craft places the success message in the `notice` flash and validation or rate-li
 A subscription belongs to a Commerce variant. If customers can choose a size, colour, or another option, update `variantId` before submission so it matches the selected variant rather than always submitting the default.
 
 ```twig
+{% set submittedId = craft.app.request.getBodyParam('variantId') %}
+
 <select name="variantId" required>
     {% for variant in product.variants %}
         {% if not craft.backInStock.isVariantInStock(variant) %}
-            <option value="{{ variant.id }}">{{ variant.title }}</option>
+            <option value="{{ variant.id }}" {{ variant.id == submittedId ? 'selected' }}>{{ variant.title }}</option>
         {% endif %}
     {% endfor %}
 </select>
 ```
+
+When a submission is refused, Craft shows the page again in the same request. The form and the select above read the submitted values with `craft.app.request.getBodyParam()`, so the customer’s address and chosen variant are still there when they try again. Do the same in your own variant selector.
 
 ## Optional Template Context
 
@@ -57,6 +63,21 @@ Pass a JSON object in `options` when an email template needs extra storefront in
 
 {{ hiddenInput('options', options | json_encode) }}
 ```
+
+These values are set when the page loads, so `selectedLabel` is always the title of the `variant` at the top of the form. In a form with a variant select, an email template can print `{{ variant.title }}` instead, which is always the variant the customer chose. To pass the label they saw in the select, remove `selectedLabel` from the Twig example and add it as the form is submitted, using a script placed after the form:
+
+```js
+const variantSelect = document.querySelector('select[name="variantId"]');
+
+variantSelect?.form.addEventListener('formdata', ({ formData }) => {
+    formData.set('options', JSON.stringify({
+        ...JSON.parse(formData.get('options')),
+        selectedLabel: variantSelect.selectedOptions[0].text,
+    }));
+});
+```
+
+This also works with the JSON request described below.
 
 Custom email templates receive `variant`, `subscription`, `options`, `cancelUrl`, and `subject`. The verification System Message also receives `verifyUrl`.
 
@@ -80,7 +101,7 @@ const form = document.querySelector('[data-back-in-stock-form]');
 form?.addEventListener('submit', async (event) => {
     event.preventDefault();
 
-    const response = await fetch(form.action || window.location.href, {
+    const response = await fetch(form.getAttribute('action') || window.location.href, {
         method: 'POST',
         headers: {
             Accept: 'application/json',
@@ -93,7 +114,7 @@ form?.addEventListener('submit', async (event) => {
 });
 ```
 
-Add `data-back-in-stock-form` to the form and a status element such as `<p data-back-in-stock-status aria-live="polite"></p>` if using this enhancement. The JavaScript is project-owned example code; the plugin does not enqueue it.
+Add `data-back-in-stock-form` to the form and a status element such as `<p data-back-in-stock-status aria-live="polite"></p>` if using this enhancement. The JavaScript is project-owned example code; the plugin does not enqueue it. The script reads the form’s `action` attribute with `getAttribute()`, because the hidden `action` field from `actionInput()` takes over the form’s `action` property.
 
 ## Rate Limiting
 

@@ -77,3 +77,32 @@ it('pages through activity without repeating or skipping events', function() {
 
     expect($pages)->toBe(expectedActivity());
 });
+
+it('keeps activity in order around a spring clock change', function() {
+    $timeZone = Craft::$app->getTimeZone();
+    $settings = BackInStock::$plugin->getSettings();
+    $settings->requireVerification = false;
+    $settings->sendConfirmation = false;
+    $variant = $this->createVariant();
+    $times = ['01:45', '02:10', '02:30', '02:50', '03:10', '03:30', '03:50', '04:15'];
+
+    // Saved oldest last, so the order can't come from the row IDs. Clocks in Los Angeles go from 02:00 to 03:00 on
+    // this date, so 02:10 and 03:10 UTC are the same moment when they're read as local times.
+    foreach (array_reverse($times) as $time) {
+        $subscription = $this->createSubscription($variant, str_replace(':', '', $time) . '@example.test');
+        Db::update(Subscription::tableName(), ['dateCreated' => "2026-03-08 {$time}:00"], ['id' => $subscription->id]);
+    }
+
+    try {
+        Craft::$app->setTimeZone('America/Los_Angeles');
+        $pages = [activityPage(1, 4, (int)$variant->id), activityPage(2, 4, (int)$variant->id)];
+    } finally {
+        Craft::$app->setTimeZone($timeZone);
+    }
+
+    // The page boundary falls inside the affected hours.
+    expect($pages)->toBe(array_chunk(array_map(
+        fn(string $time) => 'Customer subscribed: ' . str_replace(':', '', $time) . '@example.test',
+        array_reverse($times),
+    ), 4));
+});

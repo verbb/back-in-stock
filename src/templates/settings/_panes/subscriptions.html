@@ -1,18 +1,21 @@
 {% import '_includes/forms' as forms %}
 {% import 'verbb-base/_macros' as macros %}
 
+{# A field can be left with an invalid value and then hidden, and its error still stops the page saving. Without `toggle`, Craft's switch leaves these fields open, where the error can be read. #}
+{% set hasHiddenError = not settings.requireVerification and (settings.hasErrors('verificationWindow') or settings.hasErrors('pendingExpiry')) %}
+
 {{ forms.lightswitchField({
     label: 'Require Email Verification' | t('craft-commerce-back-in-stock'),
     instructions: 'Require subscribers to confirm their email address before they can receive availability notifications.' | t('craft-commerce-back-in-stock'),
     id: 'requireVerification',
     name: 'requireVerification',
     on: settings.requireVerification,
-    toggle: '.verification-settings',
+    toggle: hasHiddenError ? null : '.verification-settings',
     errors: settings.getErrors('requireVerification'),
     warning: macros.configWarning('requireVerification', 'craft-commerce-back-in-stock'),
 }) }}
 
-<div class="verification-settings {{ not settings.requireVerification ? 'hidden' }}">
+<div class="verification-settings {{ not settings.requireVerification and not hasHiddenError ? 'hidden' }}">
     {{ forms.textField({
         label: 'Verification Link Expiry (hours)' | t('craft-commerce-back-in-stock'),
         instructions: 'A customer must open the verification link within this many hours of subscribing. After that time, the link can no longer confirm the request.' | t('craft-commerce-back-in-stock'),

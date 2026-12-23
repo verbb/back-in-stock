@@ -28,7 +28,7 @@ When **Require Email Verification** is enabled, a new request waits for the cust
 
 Opening the link again within the verification window shows that the request is already confirmed, so a link an email security scanner opened first still works for the customer.
 
-Requests created in PHP with `Logs::saveLog()` only store the request. When verification is required, a new request waits for verification but no email is sent, so queue the verification email after saving it:
+Requests created in PHP with `Logs::saveLog()` are stored without sending a verification or confirmation email. A new active request also queues an availability check if the variant is already in stock. When verification is required, a new request waits for verification, so queue the verification email after saving it:
 
 ```php
 use verbb\backinstock\BackInStock;

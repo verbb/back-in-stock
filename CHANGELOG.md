@@ -1,5 +1,73 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Failed back-in-stock emails now show the mail server’s own error message.
+- On Craft 5.9.17 and earlier, back-in-stock emails that definitely failed, because the mail server refused them or was down, are now retried.
+- Confirmation emails now use the template and subject configured when they’re sent, including those queued by custom code without either.
+- Improved the performance of sending notifications for large restocks on PostgreSQL when the database’s statistics are out of date.
+- Improved the performance of completed-history retention on PostgreSQL for stores with a large number of notified requests in restocks still in progress, where the `reconcile` command and garbage collection could take many minutes.
+- Improved the performance of the Past demand filter on Products on PostgreSQL for stores with a very large number of active requests, where the page could take many minutes to load.
+- Improved the performance of searching Products on PostgreSQL for stores with a very large request history, where a search matching many subscribers could take many minutes.
+
+### Fixed
+- Fixed updating from Craft 4 failing when there were existing notification requests.
+- Fixed Back in Stock’s database links to Commerce variants and stores being missing when it was installed before Commerce, which left a deleted product’s requests and notification history behind.
+- Fixed customers not being able to request a notification again on a site that was deleted before updating from 4.1 or earlier and has since been restored.
+- Fixed back-in-stock emails being sent again when the mail server may already have accepted them, on Craft 5.9.18 and later.
+- Fixed back-in-stock emails being recorded as unconfirmed and never retried when Craft’s own sender address was missing or invalid.
+- Fixed customers being emailed again at the next restock when the queue worker stopped just after sending their notification.
+- Fixed back-in-stock notifications already queued for a restock being sent after the product sold out and came back into stock when the queue was behind, beyond the stock-matched limit.
+- Fixed a failed notification being retried automatically after its product sold out and came back into stock, on top of the new notification’s own emails.
+- Fixed later batches of back-in-stock notifications not being sent, and the `reconcile` command stopping, on Craft Cloud and other queues that limit how long a job can be delayed.
+- Fixed batches being sent an hour late, or all at once, and sends in progress being marked as unconfirmed, around a daylight saving change.
+- Fixed back-in-stock notifications staying on “Sending” on PHP 8.2 when a mail server or event listener returned an error that wasn’t valid UTF-8.
+- Fixed jobs left in the queue after disabling or uninstalling Back in Stock stopping other queue jobs from running.
+- Fixed a product that sold out and came back into stock while it was in the trash reusing its old restock once restored, which could stop waiting customers being notified.
+- Fixed customers not being notified when a variant restored on its own from the trash was already back in stock.
+- Fixed customers not being notified when they signed up or confirmed their request while the variant was being saved back into stock.
+- Fixed a stock-matched place given up by a cancelled email not going to the next waiting customer when the store has a disabled site and the queue runs from the front end.
+- Fixed requests made before their site moved to another Commerce store still being selected for the original store’s restocks, which could close that store’s notification and cancel its other customers’ emails when the new store had no stock.
+- Fixed customers who subscribed on a site that’s since been disabled being emailed or failing to be emailed depending on how the queue was run. They’re now left waiting without taking a stock-matched place until the site is enabled again.
+- Fixed changing the Stock Threshold or Require Available for Purchase setting while the queue is running still using the old value for waiting customers and queued notifications.
+- Fixed notification requests never being emailed when the address was entered with an invisible character in its domain, such as a zero-width space from copied text. Requests already waiting with one are now emailed too.
+- Fixed notification requests occasionally failing with a database error on MySQL when several customers signed up at the same moment.
+- Fixed notification requests and restock emails being held up on MySQL while a large completed history is removed.
+- Fixed submitting a notification request twice in quick succession sending two verification emails, with the link in the first one not working.
+- Fixed submitting a notification request again not sending a new verification link, activating the request or renewing its expiry when a `beforeCreateSubscription` event listener had changed its email, site or locale.
+- Fixed notification requests from two similar email domains, such as `straße.de` and `strasse.de`, counting as the same subscriber on servers with ICU 75 or older.
+- Fixed **Erase subscriber data** missing some of a customer’s requests, or erasing another customer’s, for email domains such as `straße.de` and `strasse.de`.
+- Fixed opening a verification link again after the customer had already been notified saying the link was invalid or had expired. It now says the request is already confirmed.
+- Fixed saving an existing notification request again with the deprecated `Logs::saveLog()` making cancelled, expired and unverified requests active, and resetting the request’s user and store.
+- Fixed the default notification emails showing a variant title incorrectly when it contained characters used by Markdown, such as `Poster 50*70 / 60*90 cm`. If you’ve customised one of these System Messages, change `{{ variant.title }}` in its body to `{{ variantTitle }}`, printed on its own.
+- Fixed prices, numbers and dates in emails sent from an email template using the format of whoever’s browser ran the queue, rather than the customer’s language.
+- Fixed the variant’s price in emails being the price of whoever’s browser ran the queue on stores with customer-specific catalog pricing. Emails now use the general price.
+- Fixed emails sent from a custom or bundled email template showing another site’s name and URL when the same queue run had just sent that site a System Message.
+- Fixed `{{variant}}` written without spaces in an email subject showing the variant’s title in curly braces when sending from an email template.
+- Fixed a failed confirmation email failing again when retried after correcting the Confirmation Email Template or Confirmation Email Subject setting.
+- Fixed a notification losing sent, failed, cancelled and unconfirmed emails from its totals, or staying on “Notifications in progress”, when requests were removed during a restock, such as by deleting their site.
+- Fixed a notification staying on “Notifications in progress” after every email was sent, when the last emails finished at the same moment or the queue worker stopped. The `reconcile` command now corrects notifications already affected.
+- Fixed a notification showing customers as cancelled, and its sending as finished, while they were waiting to be emailed after being selected again.
+- Fixed a notification showing more subscribers selected than were waiting, when a selected subscriber cancelled before their email was sent and someone else joined during the same restock.
+- Fixed notifications leaving subscribers on a site where the product is disabled out of the waiting count, and saying everyone waiting was selected when they weren’t.
+- Fixed a notification with both failed and unconfirmed sends still being titled “Notifications need review” after it was marked as reviewed.
+- Fixed a notification staying off the review list when a send failed or couldn’t be confirmed in the same second it was marked as reviewed.
+- Fixed the Overview review alert and the **Needs review** filters leaving out a notification with a recent failure once completed history retention removed the failed subscriber.
+- Fixed a late send that succeeded still showing the error from when it was marked unconfirmed.
+- Fixed the `reconcile` command and garbage collection failing when a request expiry or completed history retention period was set to a very large number of days.
+- Fixed settings pages not saving, without saying why, when a setting that’s no longer shown had an invalid value.
+- Fixed changing the Products view after following a sorted link from the Overview replacing your saved sort order.
+- Fixed products that aren’t on the primary site being grouped together when sorting Products by title.
+- Fixed product type names not being translated in the Product Type column on Products, or when sorting by it.
+- Fixed the Site sort on a variant’s subscriptions using the order the sites were created in instead of their names.
+- Fixed times in the Products, Subscriptions and Activity tables being unreadable in Traditional Chinese, and showing AM and PM in English in other languages.
+- Fixed a variant’s Activity tab and the Overview’s Recent activity showing events out of order around the start of daylight saving, which could repeat or leave out events across pages.
+- Fixed long email addresses overlapping the next column on small screens in a variant’s Subscriptions and Activity tabs.
+- Fixed a notification’s page being wider than the screen on phones when it had retried sends.
+- Fixed the confirm and cancel pages being laid out left to right on sites in right-to-left languages.
+- Fixed the arrows on the Overview’s links pointing the wrong way when the control panel is in a right-to-left language.
+
 ## 4.3.1 - 2026-12-19
 
 ### Fixed
