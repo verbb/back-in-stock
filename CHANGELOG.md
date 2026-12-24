@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Fixed customers being left waiting with **Match available stock** when more stock arrived before a variant sold out. The next customers are now notified for the units added.
+
 ## 4.4.0 - 2026-12-24
 
 ### Changed

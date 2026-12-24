@@ -6,7 +6,7 @@ Notification activity shows what Back in Stock did when a variant became availab
 
 The **Notification Recipients** setting controls how many waiting customers are selected for a restock.
 
-**Match available stock** starts with the oldest waiting subscriptions and limits the number selected according to the stock on hand. **Subscribers per Available Unit** can widen that selection when not every notified customer is expected to purchase. For example, five available units with two subscribers per unit selects up to ten people. Variants with unlimited native stock select everyone who is waiting. When [`stockFieldHandle`](docs:get-started/configuration#stockfieldhandle) is configured, its quantity sets the limit even if Commerce inventory tracking is disabled.
+**Match available stock** starts with the oldest waiting subscriptions and limits the number selected according to the stock on hand. **Subscribers per Available Unit** can widen that selection when not every notified customer is expected to purchase. For example, five available units with two subscribers per unit selects up to ten people. When stock is added before the variant sells out, more of the customers still waiting are selected for the new units. Variants with unlimited native stock select everyone who is waiting. When [`stockFieldHandle`](docs:get-started/configuration#stockfieldhandle) is configured, its quantity sets the limit even if Commerce inventory tracking is disabled.
 
 **Notify all waiting subscribers** selects everyone currently waiting, regardless of the available quantity.
 
@@ -35,7 +35,7 @@ Each variant's **Activity** tab lists its restock notifications alongside its su
 
 ![The Activity tab for an exact variant, showing subscription changes and notification outcomes in chronological order.](../../screenshots/product-activity.png)
 
-A notification's page shows how many subscribers were waiting, how many were selected, and the latest result for each recipient, with timestamps and any recorded error beneath the relevant attempt. Its details include the **Notification Recipients** setting that applied and the stock found at the last check, and the summary explains how many subscribers that stock allowed. This answers the usual questions after a restock, such as why some customers were notified and others are still waiting. Once [**Completed History Retention**](docs:get-started/configuration#historyretention) removes a notification's notified, cancelled and expired subscriptions, their delivery attempts go with them. The notification keeps its counts, and its page says how many recipients' details were removed.
+A notification's page shows how many subscribers were waiting, how many were selected, and the latest result for each recipient, with timestamps and any recorded error beneath the relevant attempt. Its details include the **Notification Recipients** setting that applied and the stock found at the last check, and the summary explains how many subscribers that stock allowed, or that more could be selected as stock was added. This answers the usual questions after a restock, such as why some customers were notified and others are still waiting. Once [**Completed History Retention**](docs:get-started/configuration#historyretention) removes a notification's notified, cancelled and expired subscriptions, their delivery attempts go with them. The notification keeps its counts, and its page says how many recipients' details were removed.
 
 ## Finding Notifications That Need Review
 

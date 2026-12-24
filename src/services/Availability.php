@@ -49,10 +49,11 @@ class Availability extends Component
 
     public function evaluate(int $variantId, int $siteId): ?RestockRun
     {
-        $variant = BackInStock::$plugin->getService()->getLiveVariant($variantId, $siteId);
+        $service = BackInStock::$plugin->getService();
+        $variant = $service->getLiveVariant($variantId, $siteId);
 
-        if (!$variant) {
-            $this->_closeHiddenRun($variantId, $siteId);
+        if (!$variant || !$service->isVariantInStock($variant)) {
+            $this->_closeUnavailableRun($variantId, $siteId, $variant);
 
             return null;
         }
@@ -60,15 +61,6 @@ class Availability extends Component
         $storeId = $variant->storeId;
         $availabilityKey = RestockRunModel::createAvailabilityKey($variantId, $storeId);
         $now = Db::prepareDateForDb(new DateTime());
-
-        if (!BackInStock::$plugin->getService()->isVariantInStock($variant)) {
-            $this->_closeRun($availabilityKey);
-
-            return null;
-        }
-
-        $stock = BackInStock::$plugin->getService()->getVariantStock($variant);
-        $observedStock = RestockRunModel::observedStockSnapshot($stock);
         $run = RestockRun::findOne(['availabilityKey' => $availabilityKey]);
 
         if (!$run) {
@@ -87,7 +79,7 @@ class Availability extends Component
                 'storeId' => $storeId,
                 'status' => RestockRunModel::STATUS_OPEN,
                 'availabilityKey' => $availabilityKey,
-                'observedStock' => $observedStock,
+                'observedStock' => RestockRunModel::observedStockSnapshot($this->_getStoreStock($variant)),
                 'notificationPolicy' => $settings->notificationPolicy,
                 'subscribersPerUnit' => $settings->subscribersPerUnit,
                 'openedAt' => $now,
@@ -105,7 +97,6 @@ class Availability extends Component
             return null;
         }
 
-        $run->observedStock = $observedStock;
         $run->lastEvaluatedAt = $now;
         $run->save(false);
 
@@ -126,12 +117,23 @@ class Availability extends Component
         }
 
         try {
-            // Another evaluation may have selected recipients or closed the run while this one waited for the lock.
-            if ($run->refresh() && $run->availabilityKey === $availabilityKey) {
-                $this->_selectRecipients($run, $variant, $stock);
+            // Read the stock again, because another evaluation may have used a newer figure while this one waited for the
+            // lock. Going back to the older one would look like stock being added.
+            $variant = $service->getLiveVariant($variantId, $siteId);
+            $isAvailable = $variant && $service->isVariantInStock($variant);
+
+            // Another evaluation may have selected recipients or closed the run in the meantime too.
+            if ($isAvailable && $run->refresh() && $run->availabilityKey === $availabilityKey) {
+                $this->_selectRecipients($run, $variant, $this->_getStoreStock($variant));
             }
         } finally {
             $mutex->release($lockName);
+        }
+
+        if (!$isAvailable) {
+            $this->_closeUnavailableRun($variantId, $siteId, $variant);
+
+            return null;
         }
 
         return $run;
@@ -234,6 +236,15 @@ class Availability extends Component
     // Private Methods
     // =========================================================================
 
+    private function _closeUnavailableRun(int $variantId, int $siteId, ?Variant $variant): void
+    {
+        if ($variant) {
+            $this->_closeRun(RestockRunModel::createAvailabilityKey($variantId, $variant->storeId));
+        } else {
+            $this->_closeHiddenRun($variantId, $siteId);
+        }
+    }
+
     private function _closeRun(string $availabilityKey, ?int $runId = null): void
     {
         $now = Db::prepareDateForDb(new DateTime());
@@ -288,6 +299,30 @@ class Availability extends Component
     }
 
     /**
+     * Sites in a store share a run, but a translatable custom stock field can hold a different quantity on each. The
+     * highest is used whichever site is evaluated, or moving between them would look like stock being added.
+     */
+    private function _getStoreStock(Variant $variant): ?int
+    {
+        $service = BackInStock::$plugin->getService();
+        $stock = $service->getVariantStock($variant);
+
+        if ($stock === null || trim(BackInStock::$plugin->getSettings()->stockFieldHandle ?? '') === '') {
+            return $stock;
+        }
+
+        foreach (Commerce::getInstance()->getStores()->getAllSitesForStore($variant->getStore())->filter() as $site) {
+            $siteVariant = (int)$site->id === (int)$variant->siteId ? null : $service->getLiveVariant((int)$variant->id, (int)$site->id);
+
+            if ($siteVariant && $service->isVariantInStock($siteVariant)) {
+                $stock = max($stock, $service->getVariantStock($siteVariant));
+            }
+        }
+
+        return $stock;
+    }
+
+    /**
      * Subscribers holding a place in the run: those whose latest attempt is still due, finished, or cancelled for a reason
      * that keeps the place.
      */
@@ -335,6 +370,22 @@ class Availability extends Component
         $eligibleCount = (int)$eligibleQuery->count();
         $alreadySelected = (int)(clone $heldPlaces)->count();
 
+        $observedStock = RestockRunModel::observedStockSnapshot($stock);
+
+        // Used places belong to subscribers who still hold one, so those released since can't be counted as used as well.
+        $run->usedPlaces = min((int)$run->usedPlaces, $alreadySelected);
+
+        // Subscribers already told can outnumber what's left once some of it sells. When stock is added, the places beyond
+        // what was left are counted as used, or the new units would be held for units that have already gone.
+        if ($observedStock !== null && $run->observedStock !== null && $observedStock > (int)$run->observedStock) {
+            $previousCapacity = RecipientSelection::stockCapacity((int)$run->observedStock, (int)$run->subscribersPerUnit, $run->usedPlaces);
+            $run->usedPlaces += max(0, $alreadySelected - $previousCapacity);
+        }
+
+        // Saved together and before anyone is selected, so an interrupted evaluation doesn't count the same stock twice.
+        $run->observedStock = $observedStock;
+        $run->save(false);
+
         // Everyone selected so far, including those whose place was released. Each has one first attempt, but deleting a
         // subscription, such as with its site, deletes its attempts too, so the stored total can be higher than what's left.
         $everSelected = DeliveryAttempt::find()->select('subscriptionId')->where(['runId' => $run->id, 'attemptNumber' => 1]);
@@ -354,6 +405,7 @@ class Availability extends Component
             (int)$run->subscribersPerUnit,
             $eligibleCount,
             $alreadySelected,
+            (int)$run->usedPlaces,
         );
         $run->eligibleCount = max((int)$run->eligibleCount, $waitingCount);
 

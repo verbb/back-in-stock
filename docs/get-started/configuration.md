@@ -49,7 +49,7 @@ Controls how many waiting customers are selected when a variant becomes availabl
 
 **Type:** `int` · **Default:** `1`
 
-The number of oldest waiting subscribers selected for each available unit when `notificationPolicy` is `'stockMatched'`. For example, stock of `3` with a value of `2` selects up to six subscribers. A value greater than `1` can account for notified customers who do not complete a purchase.
+The number of oldest waiting subscribers selected for each available unit when `notificationPolicy` is `'stockMatched'`. For example, stock of `3` with a value of `2` selects up to six subscribers, and adding `2` more units before the variant sells out selects up to four more. A value greater than `1` can account for notified customers who do not complete a purchase.
 
 This field is shown in the control panel only when **Notification Recipients** is set to **Match available stock**.
 :::

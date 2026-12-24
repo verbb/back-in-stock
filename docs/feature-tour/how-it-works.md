@@ -16,6 +16,8 @@ Once a variant is available, Back in Stock chooses how many waiting customers to
 
 The period from a variant becoming available until it becomes unavailable again is treated as one restock. Repeated inventory updates during that time are kept together, so the same request is not selected more than once while the variant remains available.
 
+When stock is added before the variant sells out, stock-matched notifications go to the next customers waiting, according to the number of units added. For example, if five customers were notified about five units, four units sell and four more arrive, the next four customers are notified. Back in Stock compares the quantity each time it checks, so a cancelled order returned to stock, a transfer from another location, or a correction that raises the quantity counts as stock being added too. If units sell and more arrive between two checks, only the overall change is seen, so keep Craft’s queue running regularly.
+
 If the variant sells out and later becomes available again, a new cycle begins. Customers whose earlier subscriptions were successfully notified can subscribe again for that later restock.
 
 ## What Back in Stock Records

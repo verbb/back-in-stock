@@ -76,6 +76,7 @@ class Install extends Migration
             'observedStock' => $this->integer(),
             'notificationPolicy' => $this->string(32)->notNull(),
             'subscribersPerUnit' => $this->integer()->notNull()->defaultValue(1),
+            'usedPlaces' => $this->integer()->notNull()->defaultValue(0),
             'eligibleCount' => $this->integer()->notNull()->defaultValue(0),
             'selectedCount' => $this->integer()->notNull()->defaultValue(0),
             'sentCount' => $this->integer()->notNull()->defaultValue(0),
