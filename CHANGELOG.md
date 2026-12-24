@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.4.0 - 2026-12-24
 
 ### Changed
 - Failed back-in-stock emails now show the mail server’s own error message.
