@@ -54,7 +54,7 @@ Confirmation emails include a signed cancellation URL, so recipients can leave a
 
 Active subscriptions can also expire after a configured period without a successful notification. Expiry stops an old request from remaining on the waiting list indefinitely and allows that customer to subscribe again. **Completed History Retention** separately controls how long notified, cancelled, and expired records remain available when answering customer questions or investigating a problem.
 
-When a product is deleted and Craft’s garbage collection later removes it permanently, its requests, notifications and delivery history are removed with it, including customers who were still waiting. Deleting a site removes the requests made on it and their delivery history, and the notifications they were part of stay in Activity with their counts.
+When a product is deleted and Craft’s garbage collection later removes it permanently, its requests, notifications and delivery history are removed with it, including customers who were still waiting. When a site is deleted, the requests made on it and their delivery history are also removed once garbage collection removes the site permanently. The notifications they were part of stay in Activity with their counts.
 
 Stores upgraded from 4.1 with **Purge Notification Requests** turned on keep removing each customer’s email address after their notification is sent. The setting is no longer shown in the control panel. To turn it off, set `'purgeRequests' => false` in `config/craft-commerce-back-in-stock.php`.
 

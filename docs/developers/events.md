@@ -44,7 +44,7 @@ Event::on(
 
 ### The `afterChangeSubscriptionState` Event
 
-The event that is triggered after an existing subscription is verified, activated by a repeat submission, cancelled, expired, or notified. The event contains the previous and new states. Its `source` is `verification`, `resubmission`, `delivery`, `reconciliation`, or the source supplied when the subscription was cancelled. A `resubmission` source means a request that was waiting for verification became active because the customer submitted the form again after **Require Email Verification** was turned off.
+The event that is triggered after an existing subscription is verified, activated by a repeat submission, cancelled, expired, or notified. The event contains the previous and new states. Its `source` is `verification`, `resubmission`, `delivery`, `reconciliation`, or the source supplied when the subscription was cancelled. A cancellation’s source is `recipient` when the customer used their cancellation link, and `operator` when someone cancelled the request or erased the subscriber’s data in the control panel. A `resubmission` source means a request that was waiting for verification became active because the customer submitted the form again after **Require Email Verification** was turned off.
 
 ```php
 use verbb\backinstock\events\SubscriptionStateEvent;
@@ -114,7 +114,7 @@ Event::on(
 
 ### The `afterCompleteDeliveryAttempt` Event
 
-The event that is triggered after an availability delivery attempt has been processed and its notification totals have been refreshed. Read the attempt’s `status`, `errorCode`, and `errorMessage` for the recorded outcome.
+The event that is triggered after an availability delivery attempt has been processed and its notification totals have been refreshed. Read the attempt’s `status`, `errorCode`, and `errorMessage` for the recorded outcome. The `status` is `sent`, `failed`, `cancelled` or `unknown`, which the control panel shows as **Unconfirmed**.
 
 When a delivery finds the variant sold out, the notification closes and its other unsent attempts are cancelled together. The event is triggered once, for the attempt being delivered, and the notification’s refreshed totals include every attempt cancelled with it. Attempts cancelled when an availability check finds the variant sold out don’t trigger the event.
 

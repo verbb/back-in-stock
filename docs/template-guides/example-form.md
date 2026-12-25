@@ -118,4 +118,4 @@ Add `data-back-in-stock-form` to the form and a status element such as `<p data-
 
 ## Rate Limiting
 
-Registration is temporarily limited to ten attempts from the same direct connection address or recipient within five minutes. Visitors behind a shared proxy share that connection allowance. Multi-node installations should use shared cache and mutex backends so duplicate and abuse controls are consistent across application nodes.
+Registration is temporarily limited to ten attempts from the same IP address or recipient within five minutes. If your site is behind a load balancer or CDN, visitors who reach it through the same proxy share that allowance by default. To count each visitor's own address instead, list your proxies in Craft's [`trustedHosts`](https://craftcms.com/docs/5.x/reference/config/general.html#trustedhosts) config setting, in place of its default `any`. Multi-node installations should use shared cache and mutex backends so duplicate and abuse controls are consistent across application nodes.
