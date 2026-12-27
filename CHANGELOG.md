@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Updated Plugin Kit to 2.6.1 and the frontend build toolchain to Vite 8.3.8.
+
 ### Fixed
 - Fixed customers being left waiting with **Match available stock** when more stock arrived before a variant sold out. The next customers are now notified for the units added.
 
