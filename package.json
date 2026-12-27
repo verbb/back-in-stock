@@ -12,13 +12,13 @@
         "dev:plugin-docs": "npm run docs:dev --prefix docs"
     },
     "dependencies": {
-        "@verbb/plugin-kit-icons": "^2.6.1",
-        "@verbb/plugin-kit-web": "^2.6.1",
+        "@verbb/plugin-kit-icons": "^2.6.2",
+        "@verbb/plugin-kit-web": "^2.6.2",
         "lit": "^3.3.3"
     },
     "devDependencies": {
         "typescript": "^6.0.3",
-        "vite": "^8.3.8"
+        "vite": "^8.4.6"
     },
     "overrides": {
         "vitepress": {
