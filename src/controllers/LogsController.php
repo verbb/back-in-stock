@@ -120,7 +120,7 @@ class LogsController extends Controller
                 $cpEditUrl = $variant->getCpEditUrl();
 
                 if (!$cpEditUrl) {
-                    $product = $variant->getProduct();
+                    $product = $variant->getOwner();
 
                     if ($product instanceof Product) {
                         $cpEditUrl = $product->getCpEditUrl();

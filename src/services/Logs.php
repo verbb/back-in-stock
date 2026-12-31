@@ -229,7 +229,7 @@ class Logs extends Component
             ->from(['{{%backinstock_records}}']);
     }
 
-    private function _getLogRecordById(int $logId = null): ?LogRecord
+    private function _getLogRecordById(?int $logId = null): ?LogRecord
     {
         if ($logId !== null) {
             $logRecord = LogRecord::findOne(['id' => $logId]);

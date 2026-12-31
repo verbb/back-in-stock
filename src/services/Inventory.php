@@ -71,6 +71,7 @@ class Inventory extends Component
 
         if ($runValidation && !$inventory->validate()) {
             Craft::info('Inventory not saved due to validation error.', __METHOD__);
+
             return false;
         }
 
@@ -161,7 +162,7 @@ class Inventory extends Component
             ->from(['{{%backinstock_inventory}}']);
     }
 
-    private function _getInventoryRecordById(int $inventoryId = null): ?InventoryRecord
+    private function _getInventoryRecordById(?int $inventoryId = null): ?InventoryRecord
     {
         if ($inventoryId !== null) {
             $inventoryRecord = InventoryRecord::findOne(['id' => $inventoryId]);

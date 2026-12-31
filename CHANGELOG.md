@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Updated Craft and Craft Commerce API usage to avoid deprecated calls.
+
+### Fixed
+- Fixed code that’s deprecated in PHP 8.4 and later.
+
 ## 4.4.1 - 2026-12-28
 
 ### Changed

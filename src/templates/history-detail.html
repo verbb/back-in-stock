@@ -167,7 +167,7 @@
                             failed: 'Failed' | t('craft-commerce-back-in-stock'),
                             cancelled: 'Cancelled' | t('craft-commerce-back-in-stock'),
                             unknown: 'Unconfirmed' | t('craft-commerce-back-in-stock'),
-                        }[attempt.status] ?? attempt.status | ucfirst %}
+                        }[attempt.status] ?? attempt.status | capitalize %}
                         <tr class="bis-attempt-row">
                             <td>{{ (subscriptions[attempt.subscriptionId].email ?? null) ?: ('Subscription #{id}' | t('craft-commerce-back-in-stock', {id: attempt.subscriptionId})) }}</td>
                             {% if hasRetries %}<td>{{ attempt.attemptNumber }}</td>{% endif %}

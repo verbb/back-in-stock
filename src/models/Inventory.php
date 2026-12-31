@@ -54,7 +54,7 @@ class Inventory extends Model
     public function getProduct(): ?Product
     {
         if ($variant = $this->getVariant()) {
-            return $variant->getProduct();
+            return $variant->getOwner();
         }
 
         return null;
